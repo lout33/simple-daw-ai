@@ -1,0 +1,71 @@
+{
+  "source": "music-edit",
+  "source_head": "b9fdc47",
+  "includes_uncommitted_source_changes": true,
+  "files": [
+    {
+      "path": "serve.py",
+      "source_sha256": "641b9271ee9cf14e0ade667c9a55c21ef8f5798586cf8ea3c7ce2b9a229bf40d"
+    },
+    {
+      "path": "editor.html",
+      "source_sha256": "030d06d23d5030e18ca09e02137a0ca9f743ea53f2940bcd29d7f8e8b06edae1"
+    },
+    {
+      "path": "midi_editor.html",
+      "source_sha256": "7015be574fd317e856fca4cef2fca42f026825cae796a9fa5bd73dc710bbe71d"
+    },
+    {
+      "path": "midi_vocal.js",
+      "source_sha256": "3686fe91d91aa0927c8799b8ebce94e54621ab87edf3c1d4fb34ddff16f72c06"
+    },
+    {
+      "path": "new.py",
+      "source_sha256": "68dffa95e9fd9d11f77afa242cff6f3c6028a3afca1718adfb09740052da825b"
+    },
+    {
+      "path": "timeline.py",
+      "source_sha256": "ceb65cd50d165770540f94ec014f9bbd9b7c29a5d506c7e33cc9ca56c34b0a95"
+    },
+    {
+      "path": "requirements.txt",
+      "source_sha256": "b381612372a0244eda9b4a1ba7dfa71b43aafdcf49cecbcd99a9d322884af9ca"
+    },
+    {
+      "path": "test_midi_audio.py",
+      "source_sha256": "ae7c108140c80abec69b2371f0641ca6baa10979765e7c1fa3d341c9eed2a8ba"
+    },
+    {
+      "path": "test_midi_projects.py",
+      "source_sha256": "f750fcdbfcd4565e58a446143fb2b7e7a9ff3cc6472841c8935dc43f243415f9"
+    },
+    {
+      "path": "test_midi_vocal.cjs",
+      "source_sha256": "455df6cf2c21216617127244e35b85927e9a63630a0d08f7659928f164563f01"
+    },
+    {
+      "path": "LICENSE",
+      "source_sha256": "d603a1aade3c650aaa235864bed8b343376c939116ad9643b3195ef9a7501bd0"
+    },
+    {
+      "path": "docs/inspiration/README.md",
+      "source_sha256": "dde087f016c3831dd253e943d4f0f76040a4f202c8b631d4ef347f7771a4f094"
+    },
+    {
+      "path": "docs/inspiration/opendaw.md",
+      "source_sha256": "eee29ccbaed6ac0a66f1926d785907d320e185aca396018faaf824e62b6cd7ba"
+    },
+    {
+      "path": "docs/inspiration/buttonbass.md",
+      "source_sha256": "230af4535ba9913f1f9cc3ce453d52ab95daf3ec2e440e5f5a6285fb9effdd46"
+    },
+    {
+      "path": "docs/inspiration/logic-pro.md",
+      "source_sha256": "e90c65403abe77873634bd21ce123f38938dfa438a3eea44b4bd1fb6b987371e"
+    },
+    {
+      "path": "docs/inspiration/adobe-audition.md",
+      "source_sha256": "c1901c65b9f41c875ee0c0a16ed85f7674ad36630f340e22ef811c27c5cc7c98"
+    }
+  ]
+}

@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="A small local music studio. Arrange audio, piano, and drums in one timeline.">
+  <title>Simple DAW · Studio</title>
+  <link rel="stylesheet" href="/studio.css">
+  <script defer src="/studio-core.js"></script>
+  <script defer src="/studio.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-icon" aria-hidden="true">≋</span><h1>Simple DAW</h1><span class="badge">LOCAL STUDIO</span></div>
+    <label class="session-title"><span class="sr-only">Session name</span><input id="session-name" maxlength="120" value="Untitled session"></label>
+    <nav aria-label="Session files"><button id="open">Open session</button><button id="save">Save session</button><button id="export" class="primary">Export WAV ↗</button></nav>
+  </header>
+  <main>
+    <section class="transport" aria-label="Playback">
+      <div class="transport-buttons"><button id="rewind" aria-label="Return to start" title="Return to start">|◀</button><button id="play" class="play" aria-label="Play" title="Play / pause (Space)">▶ Play</button><button id="stop">Stop</button><button id="loop" aria-pressed="false">Loop</button></div>
+      <div class="position"><output id="position" aria-label="Playhead position">1.1.00</output><span>BAR · BEAT</span></div>
+      <label class="tempo"><input id="tempo" type="number" min="40" max="240" value="120"><span>BPM</span></label>
+      <span class="time-signature">4/4</span>
+      <div class="master"><label for="master">Master</label><input id="master" type="range" min="0" max="1" step=".01" value=".8"><meter id="meter" min="0" max="1" high=".95" optimum=".5" value="0" aria-label="Master peak level"></meter></div>
+      <div class="history"><button id="undo" disabled>Undo</button><button id="redo" disabled>Redo</button></div>
+    </section>
+    <section class="workspace" aria-label="Arrangement">
+      <div class="arrangement-toolbar">
+        <div class="add-buttons"><button id="add-audio" class="primary">＋ Audio</button><button id="add-piano">＋ Piano</button><button id="add-drums">＋ Drums</button><button id="import-midi">Import MIDI</button></div>
+        <div class="view-controls"><span id="track-count">0 tracks</span><label>Zoom <input id="zoom" type="range" min="16" max="72" value="32"></label></div>
+      </div>
+      <div class="arrangement-scroll" id="arrangement-scroll">
+        <div class="arrangement" id="arrangement">
+          <div class="ruler-row"><div class="track-column ruler-label">TRACKS</div><div id="ruler" class="ruler" role="group" aria-label="Seek to bar"></div></div>
+          <div id="tracks"></div>
+          <div id="playhead" class="playhead" aria-hidden="true"></div>
+        </div>
+        <div id="empty" class="empty">
+          <span class="empty-icon" aria-hidden="true">≋</span>
+          <h2>Your idea starts here.</h2>
+          <p>Drop in audio, write a piano part, or build a beat.<br>Everything plays together in one timeline.</p>
+          <button id="empty-audio" class="primary">Add your first audio</button>
+          <span>Or choose Piano or Drums above. No setup needed.</span>
+        </div>
+      </div>
+      <div class="seek-row"><label for="seek">Playhead</label><input id="seek" type="range" min="0" max="64" step=".25" value="0"><output id="duration">0:00</output></div>
+    </section>
+    <section class="editor" aria-label="Region editor">
+      <div class="editor-heading"><div><span class="eyebrow" id="editor-kind">REGION EDITOR</span><h2 id="editor-title">Select a region to make it yours</h2></div><span id="editor-hint">Arrange above. Edit below.</span></div>
+      <div id="editor-empty" class="editor-empty">Your audio waveform, piano notes, or drum steps will appear here.</div>
+      <div id="editor-content" hidden>
+        <div class="region-settings">
+          <label>Track <input id="track-name" maxlength="120"></label>
+          <label>Name <input id="clip-name" maxlength="120"></label>
+          <label>Start bar <input id="clip-bar" type="number" min="1" max="1025" step=".0625"></label>
+          <label id="length-label">Length (beats) <input id="clip-length" type="number" min=".25" max="256" step=".25"></label>
+          <button id="duplicate">Duplicate region</button><button id="remove-clip">Remove region</button>
+          <button id="remove-track">Remove track</button>
+        </div>
+        <div id="audio-editor" hidden>
+          <canvas id="audio-wave" height="96" aria-label="Selected audio waveform"></canvas>
+          <div class="audio-trim"><label>Trim in (seconds) <input id="trim-in" type="number" min="0" step=".01"></label><label>Trim out (seconds) <input id="trim-out" type="number" min=".01" step=".01"></label><span>Non-destructive. Original audio stays untouched. Audio does not stretch with tempo.</span></div>
+        </div>
+        <div id="note-editor" hidden>
+          <div class="note-toolbar"><div class="page-controls"><button id="page-prev" aria-label="Previous editor bar">←</button><span id="page-label">Bar 1</span><button id="page-next" aria-label="Next editor bar">→</button></div><label id="octave-label">Octave <select id="octave"><option value="36">C2–C4</option value="48" selected>C3–C5</option><option value="60">C4–C6</option><option value="72">C5–C7</option></select></label><span id="note-instructions">Click the grid to add a note. Click a note to edit it.</span></div>
+          <div id="piano-editor"><div class="piano-scroll"><canvas id="piano-grid" width="1056" height="350" aria-label="Piano roll. Use the note controls below for keyboard editing."></canvas></div>
+            <div class="note-settings"><label>Note <select id="note-select"><option value="">New note</option></select></label><label>Pitch <select id="note-pitch"></select></label><label>Beat <input id="note-beat" type="number" min="1" step=".25" value="1"></label><label>Length <input id="note-length" type="number" min=".25" step=".25" value="1"></label><label>Velocity <input id="note-velocity" type="number" min="1" max="100" value="75"></label><button id="apply-note" class="primary">Add note</button><button id="remove-note" disabled>Remove note</button></div>
+          </div>
+          <div id="drum-editor" hidden></div>
+        </div>
+      </div>
+    </section>
+  </main>
+  <footer><span id="status" role="status" aria-live="polite">Ready. Your music stays on this device.</span><span id="save-state">Local draft</span><span>Space: play / pause · ⌘Z: undo</span></footer>
+  <input id="audio-file" type="file" accept="audio/*,.wav,.mp3,.m4a,.ogg,.flac" multiple hidden aria-label="Import audio files">
+  <input id="midi-file" type="file" accept=".mid,.midi" hidden aria-label="Import MIDI file">
+  <input id="project-file" type="file" accept=".json,.simpledaw" hidden aria-label="Open Simple DAW session">
+</body>
+</html>

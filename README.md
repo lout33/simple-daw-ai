@@ -1,0 +1,104 @@
+# Simple DAW
+
+A small, local-first music studio. One arrangement where audio, piano (MIDI),
+and drums share a single timeline, transport, and undo history.
+
+The goal is a workspace where a human and an AI can arrange, listen, edit,
+and save readable project data. Extracted from
+[music-edit](../music-edit/README.md), originally hackdaw.
+
+## Run locally
+
+Python 3.10+ and a modern browser:
+
+```sh
+python3 serve.py
+```
+
+Open `http://127.0.0.1:8094/` for the studio. The legacy single-purpose
+editors remain at `/editor.html` (audio timeline) and `/midi_editor.html`
+(piano roll). Use `SIMPLE_DAW_PORT` to choose another local port.
+
+## The studio
+
+- **Add Audio** imports local files as tracks with non-destructive trim;
+  **Add Piano** and **Add Drums** create editable regions with built-in
+  synth voices. **Import MIDI** turns type 0/1 `.mid` files into editable
+  note regions.
+- One selected region is edited in the bottom panel: waveform + trim for
+  audio, piano roll for notes, 16-step grid for drums.
+- Everything plays together on one clock. Piano and drums use deterministic
+  synth voices, so live playback and WAV export come from the same engine.
+- **Save session** downloads a portable `.simpledaw` file with all audio,
+  notes, and drum steps embedded. The browser also autosaves a local draft.
+- **Export WAV** renders the full arrangement to stereo 44.1 kHz WAV and
+  refuses silent or clipped output instead of auto-normalizing.
+- MVP limits: 32 tracks, 10 minutes, 80 MB of audio, 4/4, no audio
+  time-stretching, single shared loop of the whole arrangement.
+
+To create or serve a different audio project:
+
+```sh
+python3 new.py projects/my-song
+python3 serve.py projects/my-song
+```
+
+## What was carried over
+
+- The unified studio (`studio.html` + `studio-core.js` + `studio.js`) builds
+  on the extracted audio timeline and piano roll: placement, trim, gain,
+  mute, undo, shared-clock playback, and readable project data.
+- The legacy editors keep their original mechanisms: audio timeline
+  (import, move, trim, split, save, playback) and piano roll (notes, beat
+  steps, vocal waveform sharing the MIDI clock).
+- A command-line audio-timeline renderer.
+- Tests and selected interface/voice-integration lessons.
+
+Audio timelines live in the selected project folder. MIDI sketches live in
+`midi_projects/`; their imported audio lives in `midi_audio/`. These folders
+are local working data and are ignored by Git.
+
+## Audio export
+
+Rendering needs the Python audio packages; the browser editor does not:
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python timeline.py projects/my-song
+```
+
+The renderer writes `mix.wav` in that audio project's directory.
+Use original or synthetic audio you have permission to use.
+
+## Known boundaries
+
+- The unified studio is the product surface; the legacy editors are kept
+  for reference and are not linked from the studio.
+- The studio has no `.mid` file export (import only), no audio
+  time-stretching, and no per-region loops.
+- Studio piano/drum voices are deliberately simple synths; imported audio
+  plays as-is.
+- External singing apps and voice models are deliberately not bundled.
+- This is a trusted local prototype, not a public or multi-user service.
+
+## Validation
+
+```sh
+node --test test_studio_core.cjs test_midi_vocal.cjs
+.venv/bin/python -B -m unittest test_midi_audio test_midi_projects test_standalone -v
+```
+
+The renderer tests require the environment installed above.
+Tests use disposable fixture directories, not real song projects.
+See `docs/VALIDATION.md` for the checks actually run on this extraction.
+
+## Project context
+
+- [MVP direction](docs/PRODUCT.md)
+- [Extraction record](docs/EXTRACTION.md)
+- [Source-file hashes](docs/source-manifest.json)
+- [Voice integration lessons](docs/VOICE-LESSONS.md)
+- [Interface mechanism references](docs/inspiration/README.md)
+
+MIT licensed. Original copyright and license are retained in `LICENSE`.
