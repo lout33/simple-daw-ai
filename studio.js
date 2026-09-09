@@ -5,7 +5,7 @@
   let project = C.blank(), assets = new Map(), selected = null, noteId = "";
   let page = 0, zoom = 32, cursor = 0, undo = [], redo = [], dirty = false;
   let audio, master, analyser, sources = [], trackGains = new Map(), soundCache = new Map();
-  let playing = false, looping = false, startTime = 0, startBeat = 0, loopEnd = 0;
+  let playing = false, looping = false, startTime = 0, startBeat = 0, loopStart = 0, loopEnd = 0;
   let nextCycle = 0, cycleSeconds = 0, playbackTimer, saveTimer, busy = false, db;
   const MAX_BYTES = 80_000_000, MAX_DECODED_SAMPLES = 100_000_000;
   const report = (text, error = false) => {
@@ -86,12 +86,18 @@
     saveTimer = setTimeout(saveDraft, 180);
   }
   async function saveDraft() {
-    if (!db) { $("save-state").textContent = "Use Save session to keep your work"; return; }
     const snapshot = C.copy(project);
     const media = [...usedAssets(snapshot)].map(id => {
       const a = assets.get(id);
       return { id, name: a.name, type: a.type, bytes: a.bytes };
     });
+    // Mirror structure (no audio bytes) to the local server so an agent can
+    // read the live session and target commands at real IDs.
+    fetch("/api/session", { method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ project: snapshot, assets: media.map(m =>
+        ({ id: m.id, name: m.name, type: m.type, duration: assets.get(m.id).buffer.duration })) }) })
+      .catch(() => {});
+    if (!db) { $("save-state").textContent = "Use Save session to keep your work"; return; }
     try {
       await new Promise((resolve, reject) => {
         const tx = db.transaction("drafts", "readwrite");
@@ -292,7 +298,11 @@
   function currentBeat() {
     if (!playing) return cursor;
     const elapsed = Math.max(0, audio.currentTime - startTime) * project.bpm / 60;
-    return looping ? (startBeat + elapsed) % loopEnd : Math.min(loopEnd, startBeat + elapsed);
+    if (looping) {
+      const len = Math.max(.25, loopEnd - loopStart);
+      return loopStart + (((startBeat - loopStart) + elapsed) % len + len) % len;
+    }
+    return Math.min(loopEnd, startBeat + elapsed);
   }
   function pause(reset = false) {
     if (playing) cursor = currentBeat();
@@ -313,21 +323,25 @@
       if (cursor >= end) cursor = 0;
       // Build buffers before establishing the clock, so synthesis cannot shift timing.
       for (const t of project.tracks) for (const clip of t.clips) audioBuffer(ctx, t, clip);
-      startBeat = cursor; loopEnd = end; startTime = ctx.currentTime + .045;
-      cycleSeconds = end * 60 / project.bpm;
-      schedule(ctx, master, startTime, cursor, end, true);
-      nextCycle = startTime + (end - cursor) * 60 / project.bpm;
+      const range = looping && project.loop &&
+        project.loop.start < project.loop.end && project.loop.start < end ? project.loop : null;
+      const ls = range ? range.start : 0, le = range ? Math.min(range.end, end) : end;
+      if (looping && (cursor < ls || cursor >= le)) cursor = ls;
+      startBeat = cursor; loopStart = ls; loopEnd = le; startTime = ctx.currentTime + .045;
+      cycleSeconds = Math.max(.1, (le - ls) * 60 / project.bpm);
+      schedule(ctx, master, startTime, cursor, le, true);
+      nextCycle = startTime + (le - cursor) * 60 / project.bpm;
       playing = true;
       $("play").textContent = "Ⅱ Pause"; $("play").setAttribute("aria-label", "Pause");
       $("play").classList.add("playing");
       playbackTimer = setInterval(() => {
         if (looping) {
           while (nextCycle < audio.currentTime + .2) {
-            schedule(audio, master, nextCycle, 0, loopEnd, true); nextCycle += cycleSeconds;
+            schedule(audio, master, nextCycle, ls, le, true); nextCycle += cycleSeconds;
           }
         } else if (audio.currentTime >= nextCycle) pause(true);
       }, 30);
-      report("Playing audio, piano, and drums together.");
+      report(range ? `Looping bars ${ls / 4 + 1}–${le / 4}.` : "Playing audio, piano, and drums together.");
     } catch (error) { pause(); report(`Playback failed: ${error.message}`, true); }
   }
   function seek(beat) {
@@ -391,6 +405,16 @@
     const width = beatsShown() * zoom, root = $("tracks");
     $("arrangement").style.width = `calc(var(--head) + ${width}px)`;
     $("ruler").replaceChildren(); root.replaceChildren();
+    let loopDiv = document.querySelector(".loop-region");
+    if (!loopDiv) { loopDiv = element("div", "loop-region"); $("arrangement").append(loopDiv); }
+    if (project.loop) {
+      loopDiv.hidden = false;
+      loopDiv.style.left = `calc(var(--head) + ${project.loop.start * zoom}px)`;
+      loopDiv.style.width = `${(project.loop.end - project.loop.start) * zoom}px`;
+    } else loopDiv.hidden = true;
+    $("loop").title = project.loop
+      ? `Loop bars ${project.loop.start / 4 + 1}–${project.loop.end / 4} (double-click ruler to clear)`
+      : "Loop the full arrangement";
     for (let beat = 0; beat < beatsShown(); beat += 4) {
       const b = button(String(beat / 4 + 1), () => seek(beat), `Seek to bar ${beat / 4 + 1}`);
       b.className = "bar-marker"; b.style.left = `${beat * zoom}px`; b.style.width = `${4 * zoom}px`;
@@ -571,6 +595,50 @@
   $("undo").onclick = () => history(true); $("redo").onclick = () => history(false);
   $("seek").oninput = e => seek(+e.target.value);
   $("zoom").oninput = e => { zoom = +e.target.value; renderTracks(); drawPlayhead(); };
+  // Ruler: click seeks (bar buttons), drag selects a loop region, double-click clears it.
+  const ruler = $("ruler");
+  let rulerDrag = null, suppressRulerClick = false;
+  ruler.addEventListener("pointerdown", e => {
+    if (busy || e.button !== 0) return;
+    rulerDrag = { x: e.clientX, rect: ruler.getBoundingClientRect(), moved: false };
+    ruler.setPointerCapture(e.pointerId);
+  });
+  ruler.addEventListener("pointermove", e => {
+    if (!rulerDrag) return;
+    if (!rulerDrag.moved && Math.abs(e.clientX - rulerDrag.x) < 4) return;
+    rulerDrag.moved = true;
+    const q = v => C.clamp(Math.round((v - rulerDrag.rect.left) / zoom * 4) / 4, 0, 4096);
+    const a = q(rulerDrag.x), b = q(e.clientX);
+    rulerDrag.range = { start: Math.min(a, b), end: Math.max(a, b) };
+    const loopDiv = document.querySelector(".loop-region");
+    if (loopDiv && rulerDrag.range.end > rulerDrag.range.start) {
+      loopDiv.hidden = false;
+      loopDiv.style.left = `calc(var(--head) + ${rulerDrag.range.start * zoom}px)`;
+      loopDiv.style.width = `${(rulerDrag.range.end - rulerDrag.range.start) * zoom}px`;
+    }
+  });
+  ruler.addEventListener("pointerup", () => {
+    if (rulerDrag?.moved && rulerDrag.range && rulerDrag.range.end - rulerDrag.range.start >= .25) {
+      suppressRulerClick = true;
+      const range = rulerDrag.range;
+      change(() => { project.loop = range; },
+        `Loop selected: bars ${range.start / 4 + 1}–${range.end / 4}. Press Loop to repeat it. Double-click the ruler to clear.`);
+    }
+    rulerDrag = null;
+  });
+  ruler.addEventListener("pointercancel", () => { rulerDrag = null; renderTracks(); });
+  ruler.addEventListener("click", e => {
+    if (suppressRulerClick) { e.stopPropagation(); e.preventDefault(); suppressRulerClick = false; }
+  }, true);
+  ruler.addEventListener("dblclick", () => {
+    if (project.loop) change(() => { project.loop = null; }, "Loop cleared. Loop now covers the whole arrangement.");
+  });
+  $("arrangement-scroll").addEventListener("wheel", e => {
+    if (!e.shiftKey) return;
+    e.preventDefault();
+    zoom = C.clamp(zoom * (e.deltaY > 0 ? .9 : 1.1), 16, 72);
+    $("zoom").value = zoom; renderTracks(); drawPlayhead();
+  }, { passive: false });
   $("session-name").onchange = e => change(() => { project.name = e.target.value.trim() || "Untitled session"; });
   $("tempo").onchange = e => change(() => { project.bpm = +e.target.value; }, "Tempo updated. Audio keeps its original duration; notes follow the tempo.");
   $("master").oninput = e => { if (master) master.gain.value = +e.target.value; };
@@ -664,6 +732,40 @@
     requestAnimationFrame(frame);
   }
   render(); requestAnimationFrame(frame);
+  // Agent command channel: the local server queues JSON commands; the page
+  // applies them live through the same validated change path as the UI.
+  let lastSeq = null, polling = false;
+  function runAgentCommand(cmd) {
+    const a = cmd.args || {};
+    if (cmd.op === "select") {
+      if (a.clip) { selected = String(a.clip); page = 0; noteId = ""; render(); }
+      return;
+    }
+    if (cmd.op === "seek") { seek(Math.max(0, +a.beat || 0)); return; }
+    if (cmd.op === "play") { void play(); return; }
+    if (cmd.op === "stop") { pause(true); return; }
+    if (cmd.op === "zoom") {
+      zoom = C.clamp(+a.px || 32, 16, 72); $("zoom").value = zoom; renderTracks(); drawPlayhead(); return;
+    }
+    change(() => { project = C.applyCommand(project, cmd); }, `Agent command applied: ${cmd.op}.`);
+  }
+  async function pollCommands() {
+    if (polling) return;
+    polling = true;
+    try {
+      const r = await fetch(`/api/commands?since=${lastSeq ?? 0}`);
+      if (r.ok) {
+        const d = await r.json();
+        const fresh = lastSeq !== null;
+        lastSeq = d.latest;
+        if (fresh) for (const cmd of d.commands) {
+          if (!busy) runAgentCommand(cmd);
+        }
+      }
+    } catch { /* server offline: commands stay disabled, editing still works */ }
+    polling = false;
+  }
+  setInterval(pollCommands, 800);
   void exclusive(async () => {
     try {
       await openDB();
@@ -677,5 +779,6 @@
         $("save-state").textContent = "Draft restored from this browser";
       }
     } catch (error) { report(`Draft could not be restored: ${error.message}. Open a saved session or start here.`, true); }
+    void saveDraft();
   });
 })();

@@ -29,3 +29,5 @@ midi_audio/
 *.dnni
 *.pt
 *.pth
+session.json
+agent_commands.jsonl

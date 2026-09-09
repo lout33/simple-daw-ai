@@ -30,6 +30,20 @@ Browser (isolated headless Chromium session, local server on 8094):
   testing: empty accessible names on 64 drum step buttons, low-contrast
   track numbers, prohibited aria-label on the ruler div.
 
+## Agent API + loop region (2026-09-09, same environment)
+
+- 12 core tests (was 9) now also cover `applyCommand` across the full op
+  surface, stale-reference immutability, invalid ops/refs/values, and loop
+  range validation. Total suite: 31 Node + 19 Python passing.
+- End-to-end agent drive, browser open, curl only: addTrack ×2, addNote ×3,
+  setPattern (12 drum hits), setTempo 96, setLoop 0–8. All applied live;
+  status line reported each; `/api/session` mirrored bpm, loop, and note
+  counts. Unknown op rejected by the server.
+- `play` via API then Loop enabled: status reported "Looping bars 1–2" with
+  the playhead cycling inside the selected range.
+- Ruler drag-selects the loop region (highlight rendered), double-click
+  clears, shift+scroll zooms.
+
 Not verified: listening/taste approval, cross-browser matrix, long-session
 memory behavior, and MIDI import of real-world files beyond the synthetic
 type-1 fixture.

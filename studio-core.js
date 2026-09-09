@@ -15,7 +15,7 @@
   ];
   function blank() {
     return { kind: "simple-daw", version: 1, name: "Untitled session", bpm: 120,
-      master: 0.8, tracks: [] };
+      master: 0.8, loop: null, tracks: [] };
   }
   function track(kind, index) {
     return { id: uid(), kind, name: `${kind === "piano" ? "Piano" : kind === "drums" ? "Drums" : "Audio"} ${index}`,
@@ -41,6 +41,10 @@
     const text = s => typeof s === "string" && s.length <= 200;
     if (!raw || raw.kind !== "simple-daw" || raw.version !== 1) fail("expected a Simple DAW v1 session");
     if (!text(raw.name) || !number(raw.bpm, 40, 240) || !number(raw.master, 0, 1)) fail("name, tempo, or master volume");
+    if (raw.loop !== undefined && raw.loop !== null) {
+      if (typeof raw.loop !== "object" || !number(raw.loop.start, 0, 4096) ||
+          !number(raw.loop.end, raw.loop.start + .001, 4096)) fail("loop range");
+    }
     if (!Array.isArray(raw.tracks) || raw.tracks.length > 32) fail("up to 32 tracks supported");
     const ids = new Set();
     function id(s) {
@@ -228,6 +232,114 @@
     if (!result.length) throw new Error("No supported notes found in this MIDI file");
     return { groups: result, bpm: tempos[0]?.bpm || 120, warnings: [...warnings] };
   }
+  // Agent command engine. applyCommand(project, {op, args}) returns a new,
+  // validated project or throws. Track refs: id string or 1-based index.
+  // Clip refs: id string or 1-based index within the resolved track.
+  const DRUM_NAMES = { kick: 36, snare: 38, hat: 42, clap: 39 };
+  const COMMAND_OPS = ["setTempo", "setMaster", "rename", "setLoop", "addTrack",
+    "addRegion", "addNote", "setPattern", "moveClip", "resizeClip", "trimClip",
+    "setGain", "mute", "solo", "removeClip", "removeTrack", "duplicateClip"];
+  function refTrack(p, ref) {
+    const t = typeof ref === "number" ? p.tracks[ref - 1]
+      : p.tracks.find(t => t.id === ref || t.name === ref);
+    if (!t) throw new Error(`No such track: ${ref}`);
+    return t;
+  }
+  function refClip(t, ref) {
+    const c = typeof ref === "number" ? t.clips[ref - 1]
+      : t.clips.find(c => c.id === ref || c.name === ref);
+    if (!c) throw new Error(`No such region: ${ref}`);
+    return c;
+  }
+  function num(v, name) {
+    if (typeof v !== "number" || !Number.isFinite(v)) throw new Error(`${name} must be a number`);
+    return v;
+  }
+  function applyCommand(project, cmd) {
+    if (!cmd || typeof cmd.op !== "string" || !COMMAND_OPS.includes(cmd.op) ||
+        !cmd.args || typeof cmd.args !== "object")
+      throw new Error(`Unknown command. Use one of: ${COMMAND_OPS.join(", ")}`);
+    const p = validate(project), a = cmd.args;
+    const trackOf = () => refTrack(p, a.track);
+    const clipOf = () => { const t = trackOf(); return { t, c: refClip(t, a.clip) }; };
+    switch (cmd.op) {
+      case "setTempo": p.bpm = num(a.bpm, "bpm"); break;
+      case "setMaster": p.master = num(a.gain, "gain"); break;
+      case "rename":
+        if (typeof a.name !== "string" || !a.name.trim()) throw new Error("name must be text");
+        if (a.track !== undefined) trackOf().name = a.name.trim();
+        else p.name = a.name.trim().slice(0, 200);
+        break;
+      case "setLoop":
+        p.loop = a == null || a.start == null ? null : { start: num(a.start, "start"), end: num(a.end, "end") };
+        break;
+      case "addTrack": {
+        if (!["piano", "drums"].includes(a.kind)) throw new Error("kind must be piano or drums; import audio in the browser");
+        const t = track(a.kind, p.tracks.length + 1);
+        if (typeof a.name === "string" && a.name.trim()) t.name = a.name.trim().slice(0, 200);
+        if (a.region !== false) t.clips.push(region(a.kind, Math.max(0, num(a.start ?? 0, "start"))));
+        p.tracks.push(t);
+        break;
+      }
+      case "addRegion": {
+        const t = trackOf();
+        if (t.kind === "audio") throw new Error("Audio regions come from imported files");
+        const r = region(t.kind, Math.max(0, num(a.start ?? 0, "start")));
+        if (a.length !== undefined) r.length = num(a.length, "length");
+        if (typeof a.name === "string" && a.name.trim()) r.name = a.name.trim().slice(0, 200);
+        t.clips.push(r);
+        break;
+      }
+      case "addNote": {
+        const { t, c } = clipOf();
+        if (t.kind === "audio") throw new Error("Audio regions have no notes");
+        c.notes.push({ id: uid(), pitch: num(a.pitch, "pitch"), beat: num(a.beat, "beat"),
+          duration: num(a.duration ?? .5, "duration"), velocity: num(a.velocity ?? .8, "velocity") });
+        break;
+      }
+      case "setPattern": {
+        const { t, c } = clipOf();
+        if (t.kind !== "drums") throw new Error("setPattern needs a drums region");
+        if (!a.pattern || typeof a.pattern !== "object") throw new Error("pattern must be an object like {kick:[0,2], snare:[1,3]}");
+        const notes = [];
+        for (const [name, beats] of Object.entries(a.pattern)) {
+          const pitch = DRUM_NAMES[name.toLowerCase()];
+          if (!pitch) throw new Error(`Unknown drum "${name}". Use: ${Object.keys(DRUM_NAMES).join(", ")}`);
+          if (!Array.isArray(beats)) throw new Error(`Beats for ${name} must be a list`);
+          for (const beat of beats) notes.push({ id: uid(), pitch, beat: num(beat, "beat"),
+            duration: .25, velocity: .8 });
+        }
+        c.notes = notes;
+        break;
+      }
+      case "moveClip": clipOf().c.start = Math.max(0, num(a.start, "start")); break;
+      case "resizeClip": {
+        const { t, c } = clipOf();
+        if (t.kind === "audio") throw new Error("Use trimClip for audio regions");
+        c.length = num(a.length, "length");
+        break;
+      }
+      case "trimClip": {
+        const { t, c } = clipOf();
+        if (t.kind !== "audio") throw new Error("trimClip only applies to audio regions");
+        if (a.trimStart !== undefined) c.trimStart = num(a.trimStart, "trimStart");
+        if (a.trimEnd !== undefined) c.trimEnd = num(a.trimEnd, "trimEnd");
+        break;
+      }
+      case "setGain": trackOf().gain = num(a.gain, "gain"); break;
+      case "mute": { const t = trackOf(); t.mute = a.on !== false; break; }
+      case "solo": { const t = trackOf(); t.solo = a.on !== false; break; }
+      case "removeClip": { const { t, c } = clipOf(); t.clips = t.clips.filter(x => x.id !== c.id); break; }
+      case "removeTrack": p.tracks = p.tracks.filter(t => t.id !== trackOf().id); break;
+      case "duplicateClip": {
+        const { t, c } = clipOf();
+        t.clips.push(duplicate(c, t.kind, p.bpm));
+        break;
+      }
+    }
+    return validate(p);
+  }
+
   return { uid, clamp, copy, drums, blank, track, region, length, endBeat, audible,
-    validate, duplicate, noteName, synth, wav, parseMidi };
+    validate, duplicate, noteName, synth, wav, parseMidi, COMMAND_OPS, applyCommand };
 });

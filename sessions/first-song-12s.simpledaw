@@ -1,0 +1,848 @@
+{
+  "kind": "simple-daw",
+  "version": 1,
+  "name": "First Song (12s)",
+  "bpm": 120,
+  "master": 0.8,
+  "loop": {
+    "start": 0,
+    "end": 24
+  },
+  "tracks": [
+    {
+      "id": "e6e57486-c99c-4481-a605-be5cc8a516d9",
+      "kind": "piano",
+      "name": "Keys",
+      "gain": 0.75,
+      "mute": false,
+      "solo": false,
+      "clips": [
+        {
+          "id": "3c09d0bc-7b60-4c32-98eb-1847262bb0a0",
+          "name": "Piano idea",
+          "start": 0,
+          "length": 24,
+          "notes": [
+            {
+              "id": "0001919f-8054-4824-a1f7-cce656d8f399",
+              "pitch": 45,
+              "beat": 0,
+              "duration": 2,
+              "velocity": 0.7
+            },
+            {
+              "id": "a4df3cf0-59f7-4911-bde2-3428d2e44835",
+              "pitch": 52,
+              "beat": 2,
+              "duration": 2,
+              "velocity": 0.55
+            },
+            {
+              "id": "ab73a166-6b06-4e89-a1ee-8ed4167f05dd",
+              "pitch": 57,
+              "beat": 0.5,
+              "duration": 3.4,
+              "velocity": 0.45
+            },
+            {
+              "id": "f108474a-084e-41f5-85c9-c3ed4537cd15",
+              "pitch": 60,
+              "beat": 0.5,
+              "duration": 3.4,
+              "velocity": 0.45
+            },
+            {
+              "id": "a25c506f-ab61-4cfc-94da-c93d8d4843f9",
+              "pitch": 64,
+              "beat": 0.5,
+              "duration": 3.4,
+              "velocity": 0.45
+            },
+            {
+              "id": "971c34d6-08f6-4332-9451-eac4fe8e9fa1",
+              "pitch": 45,
+              "beat": 4,
+              "duration": 2,
+              "velocity": 0.7
+            },
+            {
+              "id": "458a5fad-9f0e-48c4-990c-b74e49ac1af0",
+              "pitch": 52,
+              "beat": 6,
+              "duration": 2,
+              "velocity": 0.55
+            },
+            {
+              "id": "35342c24-3847-4be6-8ce5-d1605304fbb1",
+              "pitch": 57,
+              "beat": 4.5,
+              "duration": 3.4,
+              "velocity": 0.45
+            },
+            {
+              "id": "499e882d-f3f0-4890-a049-65e702dca19b",
+              "pitch": 60,
+              "beat": 4.5,
+              "duration": 3.4,
+              "velocity": 0.45
+            },
+            {
+              "id": "2d5b0c89-25b4-4efc-a6bd-bcd4a1de0236",
+              "pitch": 64,
+              "beat": 4.5,
+              "duration": 3.4,
+              "velocity": 0.45
+            },
+            {
+              "id": "07a0cf6a-eb64-405b-8960-bb92e511fc19",
+              "pitch": 48,
+              "beat": 8,
+              "duration": 2,
+              "velocity": 0.7
+            },
+            {
+              "id": "b297706e-b925-469a-8d40-436a0f6d42c4",
+              "pitch": 55,
+              "beat": 10,
+              "duration": 2,
+              "velocity": 0.55
+            },
+            {
+              "id": "370041cb-faac-4701-a221-7269e500b7b2",
+              "pitch": 55,
+              "beat": 8.5,
+              "duration": 3.4,
+              "velocity": 0.45
+            },
+            {
+              "id": "35e90a42-ed24-4d15-9675-13c7fdc01f5d",
+              "pitch": 60,
+              "beat": 8.5,
+              "duration": 3.4,
+              "velocity": 0.45
+            },
+            {
+              "id": "15408185-1d07-40fe-a75b-62b5e611b751",
+              "pitch": 64,
+              "beat": 8.5,
+              "duration": 3.4,
+              "velocity": 0.45
+            },
+            {
+              "id": "0c049f22-4165-4adf-8632-1fab9a3a14bc",
+              "pitch": 48,
+              "beat": 12,
+              "duration": 2,
+              "velocity": 0.7
+            },
+            {
+              "id": "a08f5858-bba5-4300-9904-816af418f83b",
+              "pitch": 55,
+              "beat": 14,
+              "duration": 2,
+              "velocity": 0.55
+            },
+            {
+              "id": "f9c374f7-09cc-4900-811c-2ca521f5e687",
+              "pitch": 55,
+              "beat": 12.5,
+              "duration": 3.4,
+              "velocity": 0.45
+            },
+            {
+              "id": "45246b72-9296-4884-84b9-341c45d70afa",
+              "pitch": 60,
+              "beat": 12.5,
+              "duration": 3.4,
+              "velocity": 0.45
+            },
+            {
+              "id": "c31ab039-52f7-4665-9911-81449012c4d9",
+              "pitch": 64,
+              "beat": 12.5,
+              "duration": 3.4,
+              "velocity": 0.45
+            },
+            {
+              "id": "eb819639-a3a4-42cd-96e5-987bcaa48faf",
+              "pitch": 50,
+              "beat": 16,
+              "duration": 2,
+              "velocity": 0.7
+            },
+            {
+              "id": "0a0d4e17-87e6-4d11-a796-4398f418e4d9",
+              "pitch": 57,
+              "beat": 18,
+              "duration": 2,
+              "velocity": 0.55
+            },
+            {
+              "id": "6639b026-ae54-4f9d-8caa-a8ddbe854ca8",
+              "pitch": 54,
+              "beat": 16.5,
+              "duration": 3.4,
+              "velocity": 0.45
+            },
+            {
+              "id": "54757405-7d53-45f3-9d7a-999f1cec7faf",
+              "pitch": 57,
+              "beat": 16.5,
+              "duration": 3.4,
+              "velocity": 0.45
+            },
+            {
+              "id": "1fde00c0-706f-4101-a10b-87f392adac8e",
+              "pitch": 62,
+              "beat": 16.5,
+              "duration": 3.4,
+              "velocity": 0.45
+            },
+            {
+              "id": "4e876530-2d60-41bf-8ee3-50cb13e3f056",
+              "pitch": 50,
+              "beat": 20,
+              "duration": 2,
+              "velocity": 0.7
+            },
+            {
+              "id": "40eb345f-8945-44cd-935b-45601ddb982d",
+              "pitch": 57,
+              "beat": 22,
+              "duration": 2,
+              "velocity": 0.55
+            },
+            {
+              "id": "6c7f599e-f0d5-47ad-b72a-51f3609c8de8",
+              "pitch": 54,
+              "beat": 20.5,
+              "duration": 3.4,
+              "velocity": 0.45
+            },
+            {
+              "id": "c6ac6c6f-f93b-4bb3-b37e-24f9b99a1a0b",
+              "pitch": 57,
+              "beat": 20.5,
+              "duration": 3.4,
+              "velocity": 0.45
+            },
+            {
+              "id": "63349283-0c4c-4ceb-a27a-b5dd158ab2f9",
+              "pitch": 62,
+              "beat": 20.5,
+              "duration": 3.4,
+              "velocity": 0.45
+            },
+            {
+              "id": "b426117f-4407-48c4-88aa-f8bf4e4643e2",
+              "pitch": 69,
+              "beat": 0.5,
+              "duration": 1.5,
+              "velocity": 0.6
+            },
+            {
+              "id": "33c4b665-995e-42f3-a0ed-e1cdff7ce594",
+              "pitch": 67,
+              "beat": 2.5,
+              "duration": 1,
+              "velocity": 0.6
+            },
+            {
+              "id": "73a348e2-e220-4aa4-93d0-9babc03f4370",
+              "pitch": 64,
+              "beat": 4.5,
+              "duration": 2,
+              "velocity": 0.6
+            },
+            {
+              "id": "12eacb8b-4e18-4428-a224-b68117dfc1d8",
+              "pitch": 62,
+              "beat": 7,
+              "duration": 0.75,
+              "velocity": 0.6
+            },
+            {
+              "id": "924c1cec-3ddd-454b-9efa-fc34e11ac1cd",
+              "pitch": 64,
+              "beat": 8.5,
+              "duration": 1.5,
+              "velocity": 0.6
+            },
+            {
+              "id": "491c3473-131a-44b2-8811-457a70e80fc0",
+              "pitch": 67,
+              "beat": 10.5,
+              "duration": 1,
+              "velocity": 0.6
+            },
+            {
+              "id": "60ccece9-e956-4950-a3d8-82187fed41a8",
+              "pitch": 62,
+              "beat": 12.5,
+              "duration": 1.5,
+              "velocity": 0.6
+            },
+            {
+              "id": "e98c5c79-61b1-4b89-80b3-733a65c6583e",
+              "pitch": 60,
+              "beat": 14.5,
+              "duration": 1,
+              "velocity": 0.6
+            },
+            {
+              "id": "f0e420ef-e0e3-4104-86d9-68dcc67e8ac7",
+              "pitch": 62,
+              "beat": 16.5,
+              "duration": 1.5,
+              "velocity": 0.6
+            },
+            {
+              "id": "118c8701-b534-44af-92e5-175c9db08e75",
+              "pitch": 66,
+              "beat": 18.5,
+              "duration": 1,
+              "velocity": 0.6
+            },
+            {
+              "id": "74925805-43e1-4d19-bcc8-fa0da42e55d1",
+              "pitch": 69,
+              "beat": 20.5,
+              "duration": 1.5,
+              "velocity": 0.6
+            },
+            {
+              "id": "d0641f76-4dc1-4e5a-868b-051b608c0556",
+              "pitch": 64,
+              "beat": 22.5,
+              "duration": 1,
+              "velocity": 0.6
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "bc858141-72f2-4eca-860a-a49ba477bc68",
+      "kind": "drums",
+      "name": "Beat",
+      "gain": 0.75,
+      "mute": false,
+      "solo": false,
+      "clips": [
+        {
+          "id": "1bcf60b0-5c4d-4212-b32e-c077df30321e",
+          "name": "Beat",
+          "start": 0,
+          "length": 24,
+          "notes": [
+            {
+              "id": "a735e5f8-c6f1-450a-a7dd-faddad26022e",
+              "pitch": 36,
+              "beat": 0,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "3ecdc8b9-aca7-4088-a2ec-7b5c81efe7d9",
+              "pitch": 36,
+              "beat": 2,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "fd727516-2684-4b1f-8d5d-8bba21635f20",
+              "pitch": 36,
+              "beat": 4,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "2270f199-e78f-42d1-b399-b41a1c0f0df3",
+              "pitch": 36,
+              "beat": 6,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "01c87460-c2a8-4f96-aefa-6cb85b164781",
+              "pitch": 36,
+              "beat": 8,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "ec1a4149-71a8-4a63-b3d0-2d273e34663e",
+              "pitch": 36,
+              "beat": 10,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "c523c34f-8ffc-45d4-9185-8f3a70ffec9a",
+              "pitch": 36,
+              "beat": 12,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "cb0e187a-7f47-4774-a5c7-481c9e4598a4",
+              "pitch": 36,
+              "beat": 14,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "953374e6-09f6-434d-9254-bc7bf47973fe",
+              "pitch": 36,
+              "beat": 16,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "ffeb2a5c-b067-472b-be97-6c86f7b26f16",
+              "pitch": 36,
+              "beat": 18,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "e097215e-5282-45c7-8a14-6b2aa02967c8",
+              "pitch": 36,
+              "beat": 20,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "a7b75bfa-94a6-4cb8-90a5-b3f39cef4194",
+              "pitch": 36,
+              "beat": 22,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "f8d061c5-78aa-4515-9b1c-9f77dca3d3de",
+              "pitch": 38,
+              "beat": 1,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "c4bb6864-3587-4546-9ae4-1694110a3bff",
+              "pitch": 38,
+              "beat": 3,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "514751c5-22c5-4097-b34b-401b5364557e",
+              "pitch": 38,
+              "beat": 5,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "c5dd9aae-4516-44b6-859e-a4f6026b624b",
+              "pitch": 38,
+              "beat": 7,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "7a30ed87-3966-48a4-94ca-70fb3468dc4a",
+              "pitch": 38,
+              "beat": 9,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "15885be9-43f4-4e8f-bae5-6c0e9f0db3ec",
+              "pitch": 38,
+              "beat": 11,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "f2add1c9-fedc-46fc-b81a-e7e0433e726e",
+              "pitch": 38,
+              "beat": 13,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "065ae8ed-8db3-4f7d-8a8b-8526466a448b",
+              "pitch": 38,
+              "beat": 15,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "8860c1c3-9f0c-42e5-b2c3-5367867cca85",
+              "pitch": 38,
+              "beat": 17,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "60a992d5-6fed-45fc-9b8f-72e4d0f43075",
+              "pitch": 38,
+              "beat": 19,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "c045a52b-8379-4943-a602-8a30882c3fe9",
+              "pitch": 38,
+              "beat": 21,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "a5b48700-337a-40c9-bb14-4d20696abef5",
+              "pitch": 38,
+              "beat": 23,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "bb9f4e8b-9a62-4e42-86f2-21cfad8adb7e",
+              "pitch": 42,
+              "beat": 0,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "1d4dda4b-ffb3-407e-b224-4f085def49c7",
+              "pitch": 42,
+              "beat": 0.5,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "02577ff2-d58d-4d3b-96d8-3cfd19383740",
+              "pitch": 42,
+              "beat": 1,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "110e6cab-b489-4d45-a911-2f48cfb2a606",
+              "pitch": 42,
+              "beat": 1.5,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "1dccdeee-c4d4-4de0-b8d0-c7c7f0b2d3e9",
+              "pitch": 42,
+              "beat": 2,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "72fdae38-7930-4ece-a8d2-782f75bc36e2",
+              "pitch": 42,
+              "beat": 2.5,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "6b5b4d90-184a-4787-9239-790b694ad510",
+              "pitch": 42,
+              "beat": 3,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "fb6f91d3-fee0-4ee3-9643-5693527176c2",
+              "pitch": 42,
+              "beat": 3.5,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "46835c22-0802-43c6-93fa-fca8000a5b73",
+              "pitch": 42,
+              "beat": 4,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "52e1a093-706a-4c13-83b8-a58efdd6f928",
+              "pitch": 42,
+              "beat": 4.5,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "9cf7748c-fad8-4185-ae52-3281d8fdcfaa",
+              "pitch": 42,
+              "beat": 5,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "6346cc40-2dd9-4ddc-98b4-8d1401f4ce73",
+              "pitch": 42,
+              "beat": 5.5,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "f09e2793-e317-457e-8c91-6ff7763a9f8e",
+              "pitch": 42,
+              "beat": 6,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "34b47997-687b-4a20-acbe-0d5399eda84f",
+              "pitch": 42,
+              "beat": 6.5,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "fd828624-8c2b-4893-924b-cdba2b95658a",
+              "pitch": 42,
+              "beat": 7,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "85b32bfb-b66c-46d6-927e-9f15d0967014",
+              "pitch": 42,
+              "beat": 7.5,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "47f9c839-3827-41c2-8c7a-201162fe3a2a",
+              "pitch": 42,
+              "beat": 8,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "1298f6c4-fc1e-44fb-b653-7a6e95f5a1b1",
+              "pitch": 42,
+              "beat": 8.5,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "3a57433c-5c5f-4649-b7c1-bb0c9b39f10d",
+              "pitch": 42,
+              "beat": 9,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "54dc64d8-6d6f-45c2-8799-2a38e78bc94d",
+              "pitch": 42,
+              "beat": 9.5,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "2fae9b75-1322-4220-8611-5e3b794e222e",
+              "pitch": 42,
+              "beat": 10,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "8069e8ca-efa1-41e9-ae7e-127379f8da38",
+              "pitch": 42,
+              "beat": 10.5,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "4a4861b8-51af-4804-84d8-63acb9e7d800",
+              "pitch": 42,
+              "beat": 11,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "42ef0b96-fe6c-4c19-aa25-a4a53a7802e4",
+              "pitch": 42,
+              "beat": 11.5,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "0b99a4ed-bb69-4369-bad1-a771c9ffbf8e",
+              "pitch": 42,
+              "beat": 12,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "2331bc4c-1d1e-4b60-8182-9e4200433607",
+              "pitch": 42,
+              "beat": 12.5,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "199bd9f1-6932-4006-9149-d6e298a6e5c4",
+              "pitch": 42,
+              "beat": 13,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "145b48fb-a156-4f3d-ba07-245c73c664e4",
+              "pitch": 42,
+              "beat": 13.5,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "56b03155-336e-40d5-8422-a9d181bfe3ea",
+              "pitch": 42,
+              "beat": 14,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "e21dae76-877d-40d7-bdfb-2ca8fb6c3e03",
+              "pitch": 42,
+              "beat": 14.5,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "09ac0367-17c6-4f32-8444-88f18b6e1381",
+              "pitch": 42,
+              "beat": 15,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "1faa4b4c-2600-4372-ad96-da024e14888c",
+              "pitch": 42,
+              "beat": 15.5,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "aa612d93-53cd-4f43-ac5f-deae0159b9b6",
+              "pitch": 42,
+              "beat": 16,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "f9d87797-07de-4d8b-9f1a-ffba4fb88295",
+              "pitch": 42,
+              "beat": 16.5,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "3e799948-4733-4d9c-adc7-c06aa42ccdac",
+              "pitch": 42,
+              "beat": 17,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "d3bd1295-b4d9-4814-8290-5c9e629f4cf5",
+              "pitch": 42,
+              "beat": 17.5,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "a15d4ae7-f8dc-42ef-8268-74304c3a419d",
+              "pitch": 42,
+              "beat": 18,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "3a321153-67bd-4444-a96b-5451ab585e0e",
+              "pitch": 42,
+              "beat": 18.5,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "fed35a4d-c26f-4ee2-9938-be804f3a0c00",
+              "pitch": 42,
+              "beat": 19,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "6b744a48-7c7a-4f26-a14f-91d6786bf389",
+              "pitch": 42,
+              "beat": 19.5,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "450e61e9-d1c7-46d4-9308-e2eb067d59cc",
+              "pitch": 42,
+              "beat": 20,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "114f33bb-4c3d-4b88-9d1e-dd7b99ccfb2e",
+              "pitch": 42,
+              "beat": 20.5,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "872316e8-53fe-4fb3-b7a3-c5370d97b101",
+              "pitch": 42,
+              "beat": 21,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "fdd42f14-8e47-4206-bfeb-dc8075746cf6",
+              "pitch": 42,
+              "beat": 21.5,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "5d5ff399-40e2-4b18-9902-1dfbbf43cc11",
+              "pitch": 42,
+              "beat": 22,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "2c8b2578-9121-44bd-836e-2be68b3d15a2",
+              "pitch": 42,
+              "beat": 22.5,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "7f2be991-0a4c-46ea-a816-6ac2ba3ec68c",
+              "pitch": 42,
+              "beat": 23,
+              "duration": 0.25,
+              "velocity": 0.8
+            },
+            {
+              "id": "8fea640e-2b20-476c-aefd-32fcd6733027",
+              "pitch": 42,
+              "beat": 23.5,
+              "duration": 0.25,
+              "velocity": 0.8
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "assets": []
+}

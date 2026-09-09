@@ -33,8 +33,13 @@ editors remain at `/editor.html` (audio timeline) and `/midi_editor.html`
   notes, and drum steps embedded. The browser also autosaves a local draft.
 - **Export WAV** renders the full arrangement to stereo 44.1 kHz WAV and
   refuses silent or clipped output instead of auto-normalizing.
+- Drag across the ruler to select a loop region; Loop repeats it.
+  Double-click the ruler to clear. Shift+scroll zooms the timeline.
+- **Agent API**: the page mirrors its session to the local server and applies
+  queued JSON commands live, so an agent can change anything by writing JSON.
+  See [docs/AGENT-API.md](docs/AGENT-API.md).
 - MVP limits: 32 tracks, 10 minutes, 80 MB of audio, 4/4, no audio
-  time-stretching, single shared loop of the whole arrangement.
+  time-stretching.
 
 To create or serve a different audio project:
 

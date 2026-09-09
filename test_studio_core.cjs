@@ -119,3 +119,67 @@ test("parseMidi rejects malformed and unsupported files", () => {
   assert.throws(() => C.parseMidi(new ArrayBuffer(4)), /MIDI|Truncated/);
   assert.throws(() => C.parseMidi(Buffer.from("not midi at all........").buffer), /Not a standard/);
 });
+
+test("applyCommand covers the agent surface and returns a new validated project", () => {
+  let p = C.blank();
+  p = C.applyCommand(p, { op: "rename", args: { name: "Agent song" } });
+  p = C.applyCommand(p, { op: "setTempo", args: { bpm: 96 } });
+  p = C.applyCommand(p, { op: "addTrack", args: { kind: "piano", name: "Keys" } });
+  p = C.applyCommand(p, { op: "addTrack", args: { kind: "drums" } });
+  p = C.applyCommand(p, { op: "addNote", args: { track: 1, clip: 1, pitch: 64, beat: 2, duration: 1 } });
+  p = C.applyCommand(p, { op: "setPattern", args: { track: "Drums 2", clip: 1,
+    pattern: { kick: [0, 2], snare: [1, 3], hat: [0, .5, 1, 1.5, 2, 2.5, 3, 3.5] } } });
+  p = C.applyCommand(p, { op: "duplicateClip", args: { track: 2, clip: 1 } });
+  p = C.applyCommand(p, { op: "moveClip", args: { track: 2, clip: 1, start: 8 } });
+  p = C.applyCommand(p, { op: "resizeClip", args: { track: 1, clip: 1, length: 8 } });
+  p = C.applyCommand(p, { op: "setGain", args: { track: 1, gain: .5 } });
+  p = C.applyCommand(p, { op: "mute", args: { track: 1, on: true } });
+  p = C.applyCommand(p, { op: "solo", args: { track: 2, on: true } });
+  p = C.applyCommand(p, { op: "setLoop", args: { start: 0, end: 8 } });
+  assert.equal(p.name, "Agent song");
+  assert.equal(p.bpm, 96);
+  assert.equal(p.tracks.length, 2);
+  assert.deepEqual(p.loop, { start: 0, end: 8 });
+  const drums = p.tracks[1];
+  assert.equal(drums.clips.length, 2);
+  assert.equal(drums.clips[0].start, 8);
+  assert.equal(drums.clips[1].start, 4);
+  assert.equal(drums.clips[0].notes.length, 12);
+  assert.ok(drums.clips[0].notes.every(n => n.id !== drums.clips[1].notes.find(m => m.id === n.id)?.id));
+  const keys = p.tracks[0];
+  assert.equal(keys.clips[0].notes.length, 1);
+  assert.equal(keys.clips[0].length, 8);
+  assert.ok(keys.mute && !C.audible(p, keys) && drums.solo);
+  p = C.applyCommand(p, { op: "removeClip", args: { track: 2, clip: 2 } });
+  p = C.applyCommand(p, { op: "setLoop", args: {} });
+  assert.equal(drums.clips.length, 2); // stale ref check: original untouched
+  assert.equal(p.tracks[1].clips.length, 1);
+  assert.equal(p.loop, null);
+  p = C.applyCommand(p, { op: "removeTrack", args: { track: 1 } });
+  assert.equal(p.tracks.length, 1);
+});
+
+test("applyCommand rejects bad ops, refs, and invalid results without mutating", () => {
+  const p = C.validate(project());
+  assert.throws(() => C.applyCommand(p, { op: "explode", args: {} }), /Unknown command/);
+  assert.throws(() => C.applyCommand(p, { op: "addNote", args: { track: 9, clip: 1, pitch: 60, beat: 0 } }), /No such track/);
+  assert.throws(() => C.applyCommand(p, { op: "addNote", args: { track: 1, clip: 1, pitch: 60, beat: 99 } }), /note/);
+  assert.throws(() => C.applyCommand(p, { op: "setTempo", args: { bpm: 500 } }), /tempo/);
+  assert.throws(() => C.applyCommand(p, { op: "setLoop", args: { start: 8, end: 4 } }), /loop/);
+  assert.throws(() => C.applyCommand(p, { op: "setPattern", args: { track: 1, clip: 1, pattern: { kick: [0] } } }), /drums/);
+  const dp = C.applyCommand(C.blank(), { op: "addTrack", args: { kind: "drums" } });
+  assert.throws(() => C.applyCommand(dp, { op: "setPattern", args: { track: 1, clip: 1, pattern: { bongo: [0] } } }), /Unknown drum/);
+  assert.equal(C.applyCommand(dp, { op: "setPattern", args: { track: 1, clip: 1, pattern: { kick: [0] } } }).tracks[0].clips[0].notes.length, 1);
+  assert.throws(() => C.applyCommand(p, { op: "addTrack", args: { kind: "audio" } }), /import audio/);
+});
+
+test("validate accepts sessions with or without a loop range", () => {
+  assert.equal(C.validate(C.blank()).loop, null);
+  const p = project();
+  p.loop = { start: 4, end: 12 };
+  assert.deepEqual(C.validate(p).loop, { start: 4, end: 12 });
+  delete p.loop;
+  assert.equal(C.validate(p).loop, undefined);
+  p.loop = { start: -1, end: 4 };
+  assert.throws(() => C.validate(p), /loop/);
+});

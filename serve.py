@@ -17,9 +17,18 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MIDI_DIR = os.path.join(HERE, "midi_projects")
+SESSION_FILE = os.path.join(HERE, "session.json")
+COMMANDS_FILE = os.path.join(HERE, "agent_commands.jsonl")
 MIDI_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}\.json$")
 MAX_MIDI_BYTES = 2_000_000
 MAX_AUDIO_BYTES = 80_000_000
+MAX_SESSION_BYTES = 4_000_000
+MAX_COMMAND_BYTES = 64_000
+MAX_COMMANDS_KEPT = 500
+COMMAND_OPS = {"setTempo", "setMaster", "rename", "setLoop", "addTrack",
+               "addRegion", "addNote", "setPattern", "moveClip", "resizeClip",
+               "trimClip", "setGain", "mute", "solo", "removeClip", "removeTrack",
+               "duplicateClip", "select", "seek", "play", "stop", "zoom"}
 AUDIO_TYPES = {
     ".wav": "audio/wav", ".mp3": "audio/mpeg", ".m4a": "audio/mp4",
     ".aif": "audio/aiff", ".aiff": "audio/aiff", ".ogg": "audio/ogg", ".flac": "audio/flac",
@@ -132,8 +141,35 @@ class H(http.server.SimpleHTTPRequestHandler):
         body = self.rfile.read(length)
         return body if len(body) == length else None
 
+    def _commands_since(self, since):
+        try:
+            with open(COMMANDS_FILE, encoding="utf-8") as handle:
+                rows = [json.loads(line) for line in handle if line.strip()]
+        except (OSError, json.JSONDecodeError):
+            rows = []
+        newer = [r for r in rows if isinstance(r.get("seq"), int) and r["seq"] > since]
+        return {"commands": newer, "latest": rows[-1]["seq"] if rows else 0}
+
     def do_GET(self):
         path = urlparse(self.path).path.lstrip("/")
+        if path == "api/session":
+            if not os.path.isfile(SESSION_FILE):
+                self.send_error(404)
+                return
+            with open(SESSION_FILE, "rb") as handle:
+                self._send_bytes(200, handle.read(), "application/json; charset=utf-8")
+            return
+        if path == "api/commands":
+            try:
+                since = int(parse_qs(urlparse(self.path).query).get("since", ["0"])[0])
+            except ValueError:
+                since = 0
+            self._send_json(200, self._commands_since(max(0, since)))
+            return
+        if path == "api/ops":
+            self._send_json(200, {"ops": sorted(COMMAND_OPS),
+                                  "docs": "docs/AGENT-API.md"})
+            return
         if path == "midi_audio" or path.startswith("midi_audio/"):
             name = unquote(path[len("midi_audio/"):])
             extension = os.path.splitext(name)[1].lower()
@@ -183,6 +219,27 @@ class H(http.server.SimpleHTTPRequestHandler):
 
     def do_PUT(self):
         path = urlparse(self.path).path.lstrip("/")
+        if path == "api/session":
+            body = self._read_body(limit=MAX_SESSION_BYTES)
+            if body is None:
+                self.send_error(400)
+                return
+            try:
+                payload = json.loads(body.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                self.send_error(400)
+                return
+            project = (payload or {}).get("project")
+            if not isinstance(project, dict) or project.get("kind") != "simple-daw":
+                self._send_json(400, {"error": "Expected a Simple DAW session payload"})
+                return
+            payload["server_saved_at"] = utc_now()
+            tmp = SESSION_FILE + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as handle:
+                json.dump(payload, handle)
+            os.replace(tmp, SESSION_FILE)
+            self._send_json(200, {"saved": True})
+            return
         midi = midi_rel(path[len("midi_projects/"):] if path.startswith("midi_projects/") else "")
         targets = {
             "timeline.json": os.path.join(os.getcwd(), "timeline.json"),
@@ -208,6 +265,30 @@ class H(http.server.SimpleHTTPRequestHandler):
     def do_POST(self):
         u = urlparse(self.path)
         path = u.path.lstrip("/")
+        if path == "api/command":
+            body = self._read_body(limit=MAX_COMMAND_BYTES)
+            if body is None:
+                self.send_error(400)
+                return
+            try:
+                cmd = json.loads(body.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                self.send_error(400)
+                return
+            if (not isinstance(cmd, dict) or cmd.get("op") not in COMMAND_OPS
+                    or not isinstance(cmd.get("args", {}), dict)):
+                self._send_json(400, {"error": "Command needs a known op and an args object",
+                                      "ops": sorted(COMMAND_OPS)})
+                return
+            entry = {"op": cmd["op"], "args": cmd.get("args", {}), "at": utc_now()}
+            existing = self._commands_since(0)
+            entry["seq"] = existing["latest"] + 1
+            rows = existing["commands"] + [entry]
+            with open(COMMANDS_FILE, "w", encoding="utf-8") as handle:
+                for row in rows[-MAX_COMMANDS_KEPT:]:
+                    handle.write(json.dumps(row) + "\n")
+            self._send_json(201, {"queued": entry})
+            return
         if path == "midi_audio":
             origin = self.headers.get("Origin")
             if origin and urlparse(origin).netloc != self.headers.get("Host"):
