@@ -19,6 +19,21 @@ Open `http://127.0.0.1:8094/` for the studio. The legacy single-purpose
 editors remain at `/editor.html` (audio timeline) and `/midi_editor.html`
 (piano roll). Use `SIMPLE_DAW_PORT` to choose another local port.
 
+For **Extract melody**, install and build the optional local transcription
+assets once (Node.js and npm required):
+
+```sh
+npm ci
+npm run build:melody
+```
+
+Installation downloads the dependencies and model. After that, extraction
+runs on this device without uploading audio. Generated assets in
+`vendor/melody/` are excluded from Git; rebuild them after a fresh checkout.
+Recording and MIDI import work without these optional assets. Extraction
+creates editable piano notes in the session; exporting a `.mid` file is not
+supported yet. Review inferred notes by listening and editing them.
+
 ## The studio
 
 - **Add Audio** imports local files as tracks with non-destructive trim;
@@ -41,6 +56,17 @@ editors remain at `/editor.html` (audio timeline) and `/midi_editor.html`
   removes the selection, Cmd/Ctrl+D duplicates a region, and Escape clears it.
   In the piano editor, Delete removes only the selected note, never the region.
   Undo/redo restores edits. These shortcuts do not interfere with typing.
+- **Record voice** opens a setup screen showing placement, tempo, and take
+  limit. **Start recording** opens the microphone, counts in four beats,
+  then records up to 60 seconds. Follow the timer and input meter; **Stop and
+  keep recording** adds the take at the playhead, **Discard take** cancels it.
+- **Extract melody** turns up to 60 seconds of a selected, trimmed audio
+  region into editable piano notes using Spotify's Basic Pitch, running fully
+  on this device (no uploads). Listen to the selected phrase and set From/To
+  before extracting; its duration and any limit appear beside the action.
+  The result opens in a focused note editor with **Listen to original** and
+  **Listen to notes**. These previews leave mute, solo, and undo history alone.
+  **Back to arrangement** restores the timeline. The original audio is kept.
 - One selected region is edited in the bottom panel: waveform + trim for
   audio, piano roll for notes, 16-step grid for drums.
   **Focus editor** gives it more room. Secondary controls live in **Region
@@ -118,8 +144,8 @@ Use original or synthetic audio you have permission to use.
 ## Validation
 
 ```sh
-node --test test_studio_core.cjs test_midi_vocal.cjs
-.venv/bin/python -B -m unittest test_midi_audio test_midi_projects test_standalone -v
+npm test
+.venv/bin/python -B -m unittest test_melody_server test_midi_audio test_midi_projects test_standalone -v
 ```
 
 The renderer tests require the environment installed above.
@@ -135,3 +161,6 @@ See `docs/VALIDATION.md` for the checks actually run on this extraction.
 - [Interface mechanism references](docs/inspiration/README.md)
 
 MIT licensed. Original copyright and license are retained in `LICENSE`.
+
+See [recording and melody review](docs/RECORDING-REVIEW.md) for implementation,
+verification, limitations, and the repeatable isolated browser test runner.

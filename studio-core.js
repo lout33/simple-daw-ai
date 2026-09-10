@@ -111,17 +111,24 @@
   }
   // Lightweight, deliberately synthesized piano and drum voices. Identical
   // samples feed live playback and export, including deterministic noise.
-  function synth(clip, kind, bpm, sampleRate = 44100) {
+  function synth(clip, kind, bpm, sampleRate = 44100, range) {
     const seconds = clip.length * 60 / bpm;
-    const samples = new Float32Array(Math.ceil(seconds * sampleRate));
+    const total = Math.ceil(seconds * sampleRate);
+    const first = range ? Math.max(0, Math.round(range.start * sampleRate)) : 0;
+    const last = range ? Math.min(total, Math.round(range.end * sampleRate)) : total;
+    const samples = new Float32Array(Math.max(0, last - first));
     for (const n of clip.notes) {
       const offset = Math.round(n.beat * 60 / bpm * sampleRate);
       const duration = n.duration * 60 / bpm;
       const voiceLength = kind === "drums" ? (n.pitch === 42 ? .12 : .5) : duration + .12;
-      const count = Math.min(Math.ceil(voiceLength * sampleRate), samples.length - offset);
+      const count = Math.min(Math.ceil(voiceLength * sampleRate), total - offset);
+      const begin = Math.max(0, first - offset), finish = Math.min(count, last - offset);
+      if (finish <= begin) continue;
       let seed = (n.pitch * 997 + Math.round(n.beat * 1000) + 17) >>> 0;
+      // Preserve the exact noise sequence when seeking into a drum's tail.
+      if (kind === "drums") for (let i = 0; i < begin; i++) seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
       const frequency = 440 * 2 ** ((n.pitch - 69) / 12);
-      for (let i = 0; i < count; i++) {
+      for (let i = begin; i < finish; i++) {
         const s = i / sampleRate;
         let value;
         if (kind === "piano") {
@@ -146,7 +153,7 @@
           }
           value *= Math.min(1, s / .001) * Math.min(1, (count - i) / (sampleRate * .005));
         }
-        samples[offset + i] += value * n.velocity;
+        samples[offset + i - first] += value * n.velocity;
       }
     }
     return samples;
@@ -308,6 +315,46 @@
   }
   // Transcription times are relative to the trimmed audio, not the playhead.
   // Keep the source and session tempo unchanged; never quantize a performance.
+  function appendMelody(project, sourceId, events) {
+    const next = validate(project);
+    const source = next.tracks.flatMap(t => t.kind === "audio" ? t.clips : []).find(c => c.id === sourceId);
+    if (!source) throw new Error("Select an audio region first.");
+    if (next.tracks.length >= 32) throw new Error("The studio supports up to 32 tracks.");
+    const seconds = source.trimEnd - source.trimStart, scale = next.bpm / 60;
+    if (seconds < .1 || seconds > 60) throw new Error("Extract between 0.1 and 60 seconds at a time.");
+    if (!Array.isArray(events) || events.length > 10000) throw new Error("Invalid or oversized melody result.");
+    const notes = events.map(event => {
+      const { startTimeSeconds: start, durationSeconds: duration, pitchMidi: pitch, amplitude } = event;
+      if (![start, duration, pitch, amplitude].every(Number.isFinite) ||
+          !Number.isInteger(pitch) || pitch < 0 || pitch > 127 || duration <= 0)
+        throw new Error("Invalid note in melody result.");
+      const begin = Math.max(0, start), end = Math.min(seconds, start + duration);
+      return { beat: begin * scale, duration: (end - begin) * scale, pitch, velocity: clamp(amplitude, .01, 1) };
+    }).filter(n => n.duration >= .01 && n.beat < seconds * scale)
+      .sort((a, b) => a.beat - b.beat || a.pitch - b.pitch);
+    if (!notes.length) throw new Error("No pitched notes found. Try a clearer solo vocal or instrument; the original audio is unchanged.");
+    const t = track("piano", next.tracks.length + 1);
+    t.name = `${source.name} · melody`.slice(0, 200);
+    t.melodyExtraction = { sourceClipId: source.id, assetId: source.assetId,
+      trimStart: source.trimStart, trimEnd: source.trimEnd, sourceStart: source.start,
+      model: "@spotify/basic-pitch@1.0.1", onsetThreshold: .25, frameThreshold: .25, minNoteFrames: 5 };
+    const total = seconds * scale;
+    for (let offset = 0; offset < total; offset += 64) {
+      const size = Math.min(64, total - offset);
+      // Group onsets, keeping each held note intact across region boundaries.
+      // Splitting a sustain would restart its attack during playback/export.
+      const group = notes.filter(n => n.beat >= offset && n.beat < offset + size)
+        .map(n => ({ ...n, id: uid(), beat: n.beat - offset }));
+      if (!group.length) continue;
+      const r = region("piano", source.start + offset);
+      r.name = t.name;
+      r.length = group.reduce((end, n) => Math.max(end, n.beat + n.duration), Math.max(.25, size));
+      r.notes = group; t.clips.push(r);
+    }
+    if (!t.clips.length) throw new Error("No usable notes found. The original audio is unchanged.");
+    next.tracks.push(t);
+    return validate(next);
+  }
   // Agent command engine. applyCommand(project, {op, args}) returns a new,
   // validated project or throws. Track refs: id string or 1-based index.
   // Clip refs: id string or 1-based index within the resolved track.
@@ -417,5 +464,5 @@
   }
 
   return { uid, clamp, copy, drums, blank, track, region, length, endBeat, audible,
-    validate, duplicate, duplicateTrack, midiSiblings, noteName, synth, wav, parseMidi, midiBeatToSeconds, appendMidi, COMMAND_OPS, applyCommand };
+    validate, duplicate, duplicateTrack, midiSiblings, noteName, synth, wav, parseMidi, midiBeatToSeconds, appendMidi, appendMelody, COMMAND_OPS, applyCommand };
 });

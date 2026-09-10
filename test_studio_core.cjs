@@ -355,3 +355,31 @@ test("stash prune keeps at most one entry even when storage overflows", () => {
   while (pruned.length > 1 && pruned.reduce((sum, s) => sum + readStashBytes(s), 0) > limit) pruned.pop();
   assert.equal(pruned.length, 1, "The newest stash survives and older ones yield storage first.");
 });
+
+test("windowed synthesis matches full render exactly across notes and drum tails", () => {
+  for (const kind of ["piano", "drums"]) {
+    const clip = pianoClip({ length: 8, notes: [
+      note({ pitch: 36, beat: 0, duration: 2 }),
+      note({ pitch: 38, beat: .31, duration: .2 }),
+      note({ pitch: 39, beat: 1.1, duration: .7 }),
+      note({ pitch: 42, beat: 3.9, duration: .2 }),
+      note({ pitch: 67, beat: 7.8, duration: .2 })
+    ] });
+    const rate = 8000, full = C.synth(clip, kind, 137, rate);
+    let first = 0;
+    for (let start = 0; first < full.length; start += .137) {
+      const end = start + .137;
+      const chunk = C.synth(clip, kind, 137, rate, { start, end });
+      assert.deepEqual(chunk, full.slice(first, first + chunk.length), `${kind} at ${start}`);
+      first += chunk.length;
+    }
+  }
+});
+
+test("startup synthesis only allocates the requested window of a ten-minute MIDI region", () => {
+  const clip = pianoClip({ length: 1200, notes: Array.from({ length: 2400 }, (_, i) =>
+    note({ beat: i / 2, duration: .4, pitch: 48 + i % 24 })) });
+  const chunk = C.synth(clip, "piano", 120, 44100, { start: 0, end: .25 });
+  assert.equal(chunk.length, 11025);
+  assert.ok(chunk.some(value => Math.abs(value) > .01));
+});

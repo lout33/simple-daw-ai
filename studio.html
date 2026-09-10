@@ -8,6 +8,8 @@
   <title>Simple DAW · Studio</title>
   <link rel="stylesheet" href="/studio.css">
   <script defer src="/studio-core.js"></script>
+  <script defer src="/studio-melody.js"></script>
+  <script defer src="/studio-capture.js"></script>
   <script defer src="/studio.js"></script>
 </head>
 <body>
@@ -49,10 +51,11 @@
     </section>
     <section class="workspace" aria-label="Arrangement">
       <div class="arrangement-toolbar">
-        <div class="add-buttons"><button id="add-audio">＋ Audio</button><button id="add-piano">＋ Piano</button><button id="add-drums">＋ Drums</button><button id="import-midi" aria-describedby="import-hint">Import MIDI</button></div>
+        <div class="add-buttons"><button id="record-voice" class="record-button" aria-describedby="record-hint"><span class="record-dot" aria-hidden="true"></span>Record voice</button><button id="add-audio">＋ Audio</button><button id="add-piano">＋ Piano</button><button id="add-drums">＋ Drums</button><button id="import-midi" aria-describedby="import-hint">Import MIDI</button></div>
         <span id="track-count">0 tracks</span>
       </div>
       <p id="import-hint" class="import-hint">Drop audio or MIDI files here, or use the buttons above. MIDI adds editable tracks at the playhead.</p>
+      <p id="record-hint" class="sr-only">Use headphones. Record up to 60 seconds at the playhead after a four-beat count-in. Select audio to extract editable melody notes.</p>
       <div class="timeline-tools" role="group" aria-label="Timeline navigation">
         <div class="timeline-title"><h2>Timeline</h2><label for="snap">Snap <select id="snap" title="Align moved regions to the grid. Hold Alt while dragging to bypass."><option value="4">Bar</option><option value="1">Beat</option><option value=".25" selected>1/16 note</option><option value="0">Off</option></select></label></div>
         <div class="view-controls"><button id="timeline-focus" aria-pressed="false" title="Give the timeline the full workspace">Focus timeline</button><button id="clear-loop" hidden>Clear loop</button><button id="fit-song" title="Show the full arrangement">Fit song</button><button id="zoom-out" aria-label="Zoom out timeline" title="Zoom out">−</button><label><span class="sr-only">Timeline zoom</span><input id="zoom" type="range" min=".1" max="72" step=".1" value="32"></label><button id="zoom-in" aria-label="Zoom in timeline" title="Zoom in">＋</button></div>
@@ -72,9 +75,9 @@
         </div>
         <div id="empty" class="empty">
           <span class="empty-icon" aria-hidden="true">≋</span>
-          <h2>Your next idea starts here.</h2>
-          <p>Import audio or MIDI, or add a piano or drum track above.</p>
-          <div class="empty-actions"><button id="empty-audio" class="primary">Import audio</button><button id="empty-midi">Import MIDI</button></div>
+          <h2>Hum it. Hear it. Make it yours.</h2>
+          <p>Record a phrase, turn it into piano notes, then shape the melody.</p>
+          <div class="empty-actions"><button id="empty-record" class="primary">Record a melody</button><button id="empty-audio">Import audio</button><button id="empty-midi">Import MIDI</button></div>
           <span>Or drop a file here. Your music stays on this device.</span>
         </div>
       </div>
@@ -94,10 +97,24 @@
           <button id="remove-track">Remove track</button>
         </div></details>
         <div id="audio-editor" hidden>
-          <canvas id="audio-wave" height="96" aria-label="Selected audio waveform"></canvas>
-          <div class="audio-trim"><label>Trim in (seconds) <input id="trim-in" type="number" min="0" step=".01"></label><label>Trim out (seconds) <input id="trim-out" type="number" min=".01" step=".01"></label><span>Non-destructive. Original audio stays untouched. Audio does not stretch with tempo.</span></div>
+          <div class="audio-phrase">
+            <div class="phrase-heading"><h3>Choose your phrase</h3><button id="preview-audio" aria-pressed="false">Listen to selection</button></div>
+            <canvas id="audio-wave" height="96" aria-label="Selected audio waveform"></canvas>
+            <div class="audio-trim"><label>From <input id="trim-in" aria-label="Trim in (seconds)" type="number" min="0" step=".01">s</label><label>To <input id="trim-out" aria-label="Trim out (seconds)" type="number" min=".01" step=".01">s</label><output id="phrase-duration"></output></div>
+          </div>
+          <div class="melody-card">
+            <h3>Turn your phrase into piano notes</h3>
+            <p id="melody-hint">One voice or instrument, up to 60 seconds. Listen to the result and edit every note.</p>
+            <button id="extract-melody" class="primary" aria-describedby="melody-hint melody-eligibility">Extract melody</button>
+            <p id="melody-eligibility" role="status"></p>
+            <span class="local-note">On this device · Original audio kept</span>
+          </div>
         </div>
         <div id="note-editor" hidden>
+          <div id="melody-review" class="melody-review" hidden>
+            <div><span class="eyebrow">MELODY EXTRACTED</span><h3 id="melody-result-title"></h3><p id="melody-result-hint">Listen, compare, then adjust the notes below.</p></div>
+            <div class="compare-actions" role="group" aria-label="Compare melody"><button id="preview-original" aria-pressed="false">Listen to original</button><button id="preview-melody" aria-pressed="false">Listen to notes</button><button id="return-source">Edit source audio</button></div>
+          </div>
           <div class="note-toolbar"><div class="page-controls"><button id="page-prev" aria-label="Previous editor bar">←</button><span id="page-label">Bar 1</span><button id="page-next" aria-label="Next editor bar">→</button></div><label id="octave-label">Octave <select id="octave"><option value="36">C2–C4</option value="48" selected>C3–C5</option><option value="60">C4–C6</option><option value="72">C5–C7</option></select></label><span id="note-instructions">Click the grid to add a note. Click a note to edit it.</span></div>
           <div id="piano-editor"><div class="piano-scroll"><canvas id="piano-grid" width="1056" height="350" tabindex="0" aria-label="Piano roll. Click a note to select it; Delete removes only that note. Use the controls below to add or edit notes with the keyboard."></canvas></div>
             <div class="note-settings"><label>Note <select id="note-select"><option value="">New note</option></select></label><label>Pitch <select id="note-pitch"></select></label><label>Beat <input id="note-beat" type="number" min="1" step=".25" value="1"></label><label>Length <input id="note-length" type="number" min=".25" step=".25" value="1"></label><label>Velocity <input id="note-velocity" type="number" min="1" max="100" value="75"></label><button id="apply-note" class="primary">Add note</button><button id="remove-note" disabled>Remove note</button></div>
@@ -115,6 +132,17 @@
       <p id="confirm-description"></p>
       <div class="dialog-actions"><button id="confirm-cancel" value="cancel" autofocus>Cancel</button><button id="confirm-apply" value="apply" class="danger"></button></div>
     </form>
+  </dialog>
+  <dialog id="audio-task" aria-labelledby="audio-task-title" aria-describedby="audio-task-hint">
+    <span id="audio-task-stage" class="eyebrow">VOICE TO MELODY</span>
+    <h2 id="audio-task-title"></h2>
+    <p id="audio-task-hint"></p>
+    <div id="record-setup" hidden><dl class="record-facts"><div><dt>Start at</dt><dd id="record-position"></dd></div><div><dt>Tempo</dt><dd id="record-tempo"></dd></div><div><dt>Take limit</dt><dd id="record-limit"></dd></div></dl><p class="record-tip">Use headphones so the backing track stays out of your recording. Your microphone opens when you start.</p></div>
+    <div id="record-display" hidden><output id="record-clock" aria-label="Recording time">0:00</output><div id="record-beats" aria-label="Four-beat count-in"><span>1</span><span>2</span><span>3</span><span>4</span></div><div id="record-input" hidden><label for="record-level">Microphone <span id="record-level-label">Listening…</span></label><meter id="record-level" min="0" max="1" high=".95" optimum=".4" value="0"></meter></div></div>
+    <p id="audio-task-progress" role="status" aria-live="polite"></p>
+    <progress id="audio-task-bar" max="100" aria-label="Melody extraction progress" hidden></progress>
+    <p id="audio-task-error" role="alert" hidden></p>
+    <div class="dialog-actions"><button id="audio-task-cancel">Cancel</button><button id="audio-task-start" class="primary" hidden>Start recording</button><button id="audio-task-stop" class="primary" hidden>Stop and keep recording</button></div>
   </dialog>
   <input id="audio-file" type="file" accept="audio/*,.wav,.mp3,.m4a,.ogg,.flac" multiple hidden aria-label="Import audio files">
   <input id="midi-file" type="file" accept=".mid,.midi,audio/midi,audio/x-midi" multiple hidden aria-label="Import MIDI files">

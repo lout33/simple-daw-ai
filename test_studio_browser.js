@@ -269,6 +269,18 @@
       AudioBufferSourceNode.prototype.start = sourceStart;
     }
   });
+  await test("Stop cancels playback while the audio device is still waking up", async () => {
+    const resume = AudioContext.prototype.resume;
+    let release;
+    AudioContext.prototype.resume = () => new Promise(resolve => { release = resolve; });
+    try {
+      click("play");
+      assert(release, "Expected playback to wait for the audio device.");
+      click("stop"); release();
+      await new Promise(requestAnimationFrame);
+      assert(!$("play").classList.contains("playing"), "Playback restarted after Stop.");
+    } finally { AudioContext.prototype.resume = resume; }
+  });
   window.studioBrowserResults = { passed, reloadExpected: (await draft()).project };
   return { passed: passed.length, checks: passed, reloadCheck: "Reload and compare the restored draft separately." };
 })();

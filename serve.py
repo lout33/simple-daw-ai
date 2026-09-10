@@ -34,6 +34,15 @@ AUDIO_TYPES = {
     ".aif": "audio/aiff", ".aiff": "audio/aiff", ".ogg": "audio/ogg", ".flac": "audio/flac",
 }
 AUDIO_FILE_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,180}$")
+MELODY_ASSETS = {
+    "worker.js": "text/javascript; charset=utf-8",
+    "model/model.json": "application/json",
+    "model/group1-shard1of1.bin": "application/octet-stream",
+    "tfjs-backend-wasm.wasm": "application/wasm",
+    "tfjs-backend-wasm-simd.wasm": "application/wasm",
+    "tfjs-backend-wasm-threaded-simd.wasm": "application/wasm",
+    "LICENSES.txt": "text/plain; charset=utf-8",
+}
 
 
 def audio_directory(create=False):
@@ -120,6 +129,29 @@ def list_midi_files():
 
 
 class H(http.server.SimpleHTTPRequestHandler):
+    def _melody_asset(self, head=False):
+        path = urlparse(self.path).path
+        if not path.startswith("/vendor/melody/"):
+            return False
+        name = path[len("/vendor/melody/"):]
+        ctype = MELODY_ASSETS.get(name)
+        full = os.path.join(HERE, "vendor", "melody", name) if ctype else None
+        if not full or not os.path.isfile(full):
+            self.send_error(404)
+            return True
+        with open(full, "rb") as handle:
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(os.fstat(handle.fileno()).st_size))
+            self.end_headers()
+            if not head:
+                self.wfile.write(handle.read())
+        return True
+
+    def do_HEAD(self):
+        if not self._melody_asset(head=True):
+            super().do_HEAD()
+
     def _send_bytes(self, code, body, content_type):
         data = body if isinstance(body, bytes) else body.encode("utf-8")
         self.send_response(code)
@@ -151,6 +183,8 @@ class H(http.server.SimpleHTTPRequestHandler):
         return {"commands": newer, "latest": rows[-1]["seq"] if rows else 0}
 
     def do_GET(self):
+        if self._melody_asset():
+            return
         path = urlparse(self.path).path.lstrip("/")
         if path == "api/session":
             if not os.path.isfile(SESSION_FILE):
@@ -203,6 +237,9 @@ class H(http.server.SimpleHTTPRequestHandler):
             "studio.html": ("studio.html", "text/html; charset=utf-8"),
             "studio.js": ("studio.js", "text/javascript; charset=utf-8"),
             "studio-core.js": ("studio-core.js", "text/javascript; charset=utf-8"),
+            "studio-melody.js": ("studio-melody.js", "text/javascript; charset=utf-8"),
+            "studio-capture.js": ("studio-capture.js", "text/javascript; charset=utf-8"),
+            "capture-worklet.js": ("capture-worklet.js", "text/javascript; charset=utf-8"),
             "studio.css": ("studio.css", "text/css; charset=utf-8"),
             "editor.html": ("editor.html", "text/html; charset=utf-8"),
             "midi_editor.html": ("midi_editor.html", "text/html; charset=utf-8"),

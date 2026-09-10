@@ -1,4 +1,4 @@
-/* One arrangement, one audio clock. Local-first timeline and editing. */
+/* One arrangement, one audio clock. Optional transcription is local and lazy. */
 (() => {
   "use strict";
   const C = window.StudioCore, $ = id => document.getElementById(id);
@@ -7,7 +7,9 @@
   let page = 0, zoom = 32, cursor = 0, undo = [], redo = [], dirty = false;
   let audio, master, analyser, sources = [], trackGains = new Map(), soundCache = new Map();
   let playing = false, looping = false, startTime = 0, startBeat = 0, loopStart = 0, loopEnd = 0;
-  let nextCycle = 0, cycleSeconds = 0, playbackTimer, saveTimer, busy = false, db;
+  let nextCycle = 0, playbackTimer, saveTimer, busy = false, db;
+  let playbackRequest = 0;
+  let previewRequest = 0, preview = null;
   const MAX_BYTES = 80_000_000, MAX_DECODED_SAMPLES = 100_000_000;
   const report = (text, error = false) => {
     $("status").textContent = text;
@@ -424,6 +426,182 @@
       report(`Added ${files.length} MIDI file${files.length === 1 ? "" : "s"} as ${next.tracks.length - firstTrack} editable track${next.tracks.length - firstTrack === 1 ? "" : "s"} at bar ${start / 4 + 1}. ${wasEmpty ? `Tempo: ${next.bpm} BPM (first file).` : "Original MIDI speed preserved; session tempo kept."} ${[...warnings].join(" ")}`);
     });
   }
+  // Keep Stop/Cancel usable in a modal while the existing exclusive edit lock
+  // protects the source snapshot, history, tempo, and timeline placement.
+  async function audioTask(title, hint, fn) {
+    const trigger = document.activeElement, dialog = $("audio-task"), controller = new AbortController();
+    await exclusive(async () => {
+      $("audio-task-title").textContent = title; $("audio-task-hint").textContent = hint;
+      $("audio-task-progress").textContent = "Preparing…";
+      $("audio-task-stage").textContent = title === "Record voice" ? "VOICE TO MELODY · RECORD" : "VOICE TO MELODY · EXTRACT";
+      dialog.dataset.state = "preparing";
+      for (const id of ["record-setup", "record-display", "audio-task-start", "audio-task-bar", "audio-task-error"]) $(id).hidden = true;
+      $("audio-task-cancel").textContent = "Cancel";
+      $("audio-task-stop").hidden = true; $("audio-task-stop").disabled = true;
+      const cancel = () => controller.abort();
+      $("audio-task-cancel").onclick = cancel;
+      dialog.oncancel = event => { event.preventDefault(); cancel(); };
+      dialog.showModal(); $("audio-task-cancel").focus();
+      try {
+        await fn(controller.signal, text => {
+          // Backend names belong in diagnostics, not the recording workflow.
+          $("audio-task-progress").textContent = text.replace(/ \((wasm|webgl)\)/g, "");
+          if (title !== "Record voice") {
+            const percentage = text.match(/(\d+)%/);
+            $("audio-task-bar").hidden = false;
+            if (percentage) $("audio-task-bar").value = +percentage[1];
+            else $("audio-task-bar").removeAttribute("value");
+          }
+        });
+      } catch (error) {
+        if (error.name === "AbortError") report("Cancelled. Your arrangement is unchanged.");
+        else {
+          const message = error.name === "NotAllowedError" ? "Microphone access is blocked. Allow the microphone in your browser’s site settings, then try Record voice again." :
+            error.name === "NotFoundError" ? "No microphone found. Connect a microphone, then try again." :
+            error.name === "NotReadableError" ? "Your microphone could not open. Check whether another app is using it, then try again." : error.message;
+          report(message, true); dialog.dataset.state = "error";
+          $("audio-task-stage").textContent = "LET’S TRY THAT AGAIN";
+          $("audio-task-progress").textContent = "Your arrangement is unchanged.";
+          for (const id of ["audio-task-start", "audio-task-stop", "audio-task-bar", "record-display"]) $(id).hidden = true;
+          $("audio-task-error").textContent = message; $("audio-task-error").hidden = false;
+          $("audio-task-cancel").textContent = "Back to studio";
+          $("audio-task-cancel").focus();
+          await new Promise(resolve => {
+            $("audio-task-cancel").onclick = resolve;
+            dialog.oncancel = event => { event.preventDefault(); resolve(); };
+          });
+        }
+      } finally {
+        dialog.close(); $("audio-task-stop").onclick = null; $("audio-task-start").onclick = null; dialog.oncancel = null;
+      }
+    });
+    if (trigger?.isConnected && !trigger.closest("[hidden]")) trigger.focus({ preventScroll: true });
+    else if (!$("melody-review").hidden && selectedPair()?.t.melodyExtraction) $("preview-melody").focus({ preventScroll: true });
+    else $("undo").focus({ preventScroll: true });
+  }
+  async function extractMelody() {
+    const pair = selectedPair();
+    if (!pair || pair.t.kind !== "audio" || busy) return;
+    const source = C.copy(pair.clip), buffer = assets.get(source.assetId).buffer;
+    await audioTask("Extract melody", `Finding notes in ${ (source.trimEnd - source.trimStart).toFixed(1) } seconds of “${source.name}”. Your original audio stays in place.`,
+      async (signal, progress) => {
+        if (project.tracks.length >= 32) throw new Error("The studio supports up to 32 tracks.");
+        pause();
+        const result = await window.StudioMelody.extract(buffer, source.trimStart, source.trimEnd, { signal, progress });
+        signal.throwIfAborted();
+        const next = C.appendMelody(project, source.id, result.notes);
+        remember(); project = next; dirty = true; checkedTracks.clear();
+        selected = next.tracks.at(-1).clips[0].id; noteId = ""; page = 0;
+        const pitches = next.tracks.at(-1).clips.flatMap(c => c.notes.map(n => n.pitch)).sort((a, b) => a - b);
+        const middle = pitches[Math.floor(pitches.length / 2)];
+        $("octave").value = [0, 12, 24, 36, 48, 60, 72, 84, 96, 103].reduce((best, base) =>
+          Math.abs(base + 12 - middle) < Math.abs(best + 12 - middle) ? base : best, 48);
+        page = Math.floor(next.tracks.at(-1).clips[0].notes[0].beat / 4);
+        soundCache.clear(); queueSave(); render();
+        setEditorFocus(true);
+        report(`Melody ready · ${pitches.length} notes. Listen to the original or the notes below, then make it yours.`);
+      });
+  }
+  async function recordVoice() {
+    if (busy) return;
+    pause();
+    const position = Math.round(cursor * 4) / 4;
+    await audioTask("Record voice", "Sing or hum one clear melody with your arrangement. Keep the take as audio, then turn it into editable piano notes.",
+      async (signal, progress) => {
+        if (project.tracks.length >= 32) throw new Error("The studio supports up to 32 tracks.");
+        const duration = Math.min(60, 600 - position * 60 / project.bpm);
+        if (duration < .1) throw new Error("Move the playhead before the 10-minute session limit.");
+        const sampleRate = 44100;
+        const size = [...usedAssets()].reduce((sum, id) => sum + assets.get(id).bytes.byteLength, 0);
+        if (size + Math.ceil(duration * sampleRate) * 2 + 44 > MAX_BYTES ||
+            assetSamples(assets.values()) + Math.ceil(duration * sampleRate) > MAX_DECODED_SAMPLES)
+          throw new Error("Not enough session audio capacity for a take. Save your session and record in a new one.");
+        $("record-setup").hidden = false;
+        $("record-position").textContent = `Bar ${+(position / 4 + 1).toFixed(3)}`;
+        $("record-tempo").textContent = `${project.bpm} BPM`;
+        $("record-limit").textContent = `${Math.floor(duration)} seconds`;
+        $("audio-task").dataset.state = "ready";
+        $("audio-task-progress").textContent = "Four count-in beats, then you’re in. Nothing is recording yet.";
+        $("audio-task-start").hidden = false; $("audio-task-start").focus();
+        await new Promise((resolve, reject) => {
+          const abort = () => reject(new DOMException("Recording cancelled.", "AbortError"));
+          signal.addEventListener("abort", abort, { once: true });
+          $("audio-task-start").onclick = () => { signal.removeEventListener("abort", abort); resolve(); };
+          if (signal.aborted) abort();
+        });
+        signal.throwIfAborted();
+        $("audio-task-start").hidden = true; $("record-setup").hidden = true;
+        $("audio-task-cancel").focus(); $("audio-task").dataset.state = "permission";
+        const ctx = context(); await ctx.resume();
+        signal.throwIfAborted(); progress("Allow microphone access in your browser…");
+        const capture = await window.StudioCapture.prepare(ctx, signal);
+        let timer, samples;
+        const wasLooping = looping;
+        try {
+          signal.throwIfAborted();
+          for (const t of project.tracks) for (const clip of t.clips) audioBuffer(ctx, t, clip);
+          const beatSeconds = 60 / project.bpm, countAt = ctx.currentTime + .15;
+          const recordAt = countAt + 4 * beatSeconds;
+          for (let beat = 0; beat < 4; beat++) {
+            const tick = ctx.createOscillator(), gain = ctx.createGain(), when = countAt + beat * beatSeconds;
+            tick.frequency.value = beat ? 660 : 880; gain.gain.setValueAtTime(.08, when);
+            gain.gain.exponentialRampToValueAtTime(.001, when + .06);
+            tick.connect(gain); gain.connect(master); tick.start(when); tick.stop(when + .07);
+            sources.push(tick); tick.onended = () => { tick.disconnect(); gain.disconnect(); sources = sources.filter(s => s !== tick); };
+          }
+          looping = false; startBeat = position; startTime = recordAt;
+          loopEnd = position + duration / beatSeconds;
+          schedule(ctx, master, recordAt, position, Math.min(loopEnd, C.endBeat(project)), true);
+          playing = true;
+          $("audio-task").dataset.state = "count-in";
+          $("record-display").hidden = false; $("record-beats").hidden = false; $("record-input").hidden = false;
+          $("record-clock").textContent = "4";
+          $("record-level").value = 0;
+          $("audio-task-cancel").textContent = "Discard take";
+          progress("Get ready…");
+          $("audio-task-stop").hidden = false;
+          let keeping = false;
+          $("audio-task-stop").onclick = () => {
+            keeping = true;
+            $("audio-task-stop").disabled = true; capture.stop(); progress("Keeping your recording…");
+          };
+          timer = setInterval(() => {
+            const elapsed = ctx.currentTime - recordAt;
+            if (keeping) return;
+            const level = capture.level();
+            $("record-level").value = Math.min(1, level);
+            $("record-level-label").textContent = level >= .95 ? "Too loud — move back" : level < .005 ? "Very quiet" : "Signal detected";
+            if (elapsed < 0) {
+              const remaining = Math.min(4, Math.ceil(-elapsed / beatSeconds));
+              $("record-clock").textContent = remaining;
+              [...$("record-beats").children].forEach((dot, index) => dot.classList.toggle("active", index === 4 - remaining));
+              progress(`Count-in: ${remaining}`);
+            }
+            else {
+              $("audio-task").dataset.state = "recording";
+              $("record-beats").hidden = true; $("record-clock").textContent = secondsLabel(elapsed);
+              $("audio-task-stop").disabled = false;
+              progress(`Recording ${secondsLabel(elapsed)} / ${secondsLabel(duration)}`);
+            }
+          }, 150);
+          samples = await capture.start(recordAt, duration);
+        } finally {
+          clearInterval(timer); capture.dispose(); pause(); looping = wasLooping;
+          cursor = position; drawPlayhead();
+        }
+        signal.throwIfAborted();
+        if (samples.length < ctx.sampleRate * .1) throw new Error("Recording was too short. Try at least 0.1 seconds.");
+        const id = C.uid(), name = `Voice ${project.tracks.length + 1}`;
+        const a = await decodeAsset({ id, name: `${name}.wav`, type: "audio/wav", bytes: C.wav([samples], ctx.sampleRate) });
+        signal.throwIfAborted();
+        const t = C.track("audio", project.tracks.length + 1); t.name = name;
+        t.clips.push({ id: C.uid(), name, start: position, assetId: id, trimStart: 0, trimEnd: a.buffer.duration });
+        const next = C.copy(project); next.tracks.push(t); C.validate(next);
+        remember(); project = next; assets.set(id, a); dirty = true; checkedTracks.clear();
+        selected = t.clips[0].id; page = 0; noteId = ""; queueSave(); render();
+        report("Take kept. Listen to your phrase below, trim it if needed, then Extract melody.");
+      });
+  }
   function addTrack(kind) {
     change(() => {
       checkedTracks.clear();
@@ -431,7 +609,7 @@
       t.clips.push(c); project.tracks.push(t); selected = c.id; page = 0; noteId = "";
     }, kind === "drums" ? "Click steps to build your beat. Duplicate the region to repeat it." : "Click the piano grid to write notes, or use the note controls below.");
   }
-  function selectClip(id) { setEditorFocus(false); checkedTracks.clear(); selected = id; page = 0; noteId = ""; render(); }
+  function selectClip(id) { stopPreview(); setEditorFocus(false); checkedTracks.clear(); selected = id; page = 0; noteId = ""; render(); }
   function confirmEdit(title, description, label, action) {
     const dialog = $("confirm-edit"), trigger = document.activeElement;
     $("confirm-title").textContent = title;
@@ -521,25 +699,94 @@
     }
     return soundCache.get(key);
   }
-  function schedule(ctx, output, origin, fromBeat, end, live) {
+  // Audition without writing solo/mute, moving regions, or adding undo entries.
+  function stopPreview() {
+    previewRequest++;
+    if (preview) {
+      for (const source of preview.sources) { source.onended = null; try { source.stop(); } catch {} source.disconnect(); }
+      preview.gain.disconnect(); preview = null;
+    }
+    for (const [id, text] of [["preview-audio", "Listen to selection"], ["preview-original", "Listen to original"], ["preview-melody", "Listen to notes"]]) {
+      $(id).textContent = text; $(id).setAttribute("aria-pressed", "false");
+    }
+  }
+  async function listenPreview(kind) {
+    if (busy) return;
+    const pair = selectedPair(); if (!pair) return;
+    const buttonId = kind === "audio" ? "preview-audio" : kind === "original" ? "preview-original" : "preview-melody";
+    if (preview?.buttonId === buttonId) { stopPreview(); return; }
+    pause();
+    const request = ++previewRequest;
+    try {
+      const ctx = context(); await ctx.resume();
+      if (request !== previewRequest || selectedPair()?.clip.id !== pair.clip.id) return;
+      const { t, clip } = pair, parts = [];
+      if (kind === "audio" || kind === "original") {
+        const source = kind === "audio" ? clip : t.melodyExtraction;
+        const asset = source && assets.get(source.assetId);
+        if (!asset) throw new Error("The original audio is no longer in this session.");
+        parts.push({ buffer: asset.buffer, offset: source.trimStart, duration: source.trimEnd - source.trimStart, at: 0 });
+      } else {
+        const start = Math.min(...t.clips.map(c => c.start));
+        for (const region of t.clips) parts.push({ buffer: audioBuffer(ctx, t, region), offset: 0,
+          duration: region.length * 60 / project.bpm, at: (region.start - start) * 60 / project.bpm });
+      }
+      const originalTrack = kind === "original" && project.tracks.find(track => track.kind === "audio" && track.clips.some(c => c.id === t.melodyExtraction.sourceClipId));
+      const gain = ctx.createGain(); gain.gain.value = originalTrack ? originalTrack.gain : t.gain; gain.connect(master);
+      preview = { buttonId, clipId: clip.id, gain, sources: [] };
+      const at = ctx.currentTime + .03;
+      for (const part of parts) {
+        const source = ctx.createBufferSource(); source.buffer = part.buffer; source.connect(gain);
+        preview.sources.push(source);
+        source.onended = () => {
+          source.disconnect();
+          if (request !== previewRequest || !preview) return;
+          preview.sources = preview.sources.filter(s => s !== source);
+          if (!preview.sources.length) stopPreview();
+        };
+        source.start(at + part.at, part.offset, Math.min(part.duration, part.buffer.duration - part.offset));
+      }
+      $(buttonId).textContent = kind === "audio" ? "Stop selection" : kind === "original" ? "Stop original" : "Stop notes";
+      $(buttonId).setAttribute("aria-pressed", "true");
+      report("Listening in isolation. Track mute and solo settings stay as you set them.");
+    } catch (error) { stopPreview(); report(error.message, true); }
+  }
+  function schedule(ctx, output, origin, fromBeat, end, live, windowed = false, cycleFrom = fromBeat, cycleEnd = end) {
     const sec = 60 / project.bpm;
+    const pending = [];
     for (const t of project.tracks) {
-      const gain = ctx.createGain(); gain.gain.value = C.audible(project, t) ? t.gain : 0;
-      gain.connect(output); if (live) trackGains.set(t.id, gain);
+      const gain = (live && trackGains.get(t.id)) || ctx.createGain();
+      gain.gain.value = C.audible(project, t) ? t.gain : 0;
+      if (!live || !trackGains.has(t.id)) gain.connect(output);
+      if (live) trackGains.set(t.id, gain);
       for (const clip of t.clips) {
-        const finish = Math.min(end, clip.start + C.length(clip, t.kind, project.bpm));
-        const begin = Math.max(fromBeat, clip.start);
+        // Imported audio is already decoded: start it once per cycle and let
+        // its original buffer run continuously. Only MIDI needs small renders.
+        const wholeAudio = windowed && t.kind === "audio";
+        const finish = Math.min(wholeAudio ? cycleEnd : end, clip.start + C.length(clip, t.kind, project.bpm));
+        const begin = Math.max(wholeAudio ? cycleFrom : fromBeat, clip.start);
+        if (wholeAudio && (begin < fromBeat || begin >= end)) continue;
         if (finish <= begin) continue;
-        const source = ctx.createBufferSource(); source.buffer = audioBuffer(ctx, t, clip);
+        const source = ctx.createBufferSource();
+        if (windowed && t.kind !== "audio") {
+          const samples = C.synth(clip, t.kind, project.bpm, 44100,
+            { start: (begin - clip.start) * sec, end: (finish - clip.start) * sec });
+          if (!samples.length) continue;
+          source.buffer = ctx.createBuffer(1, samples.length, 44100);
+          source.buffer.copyToChannel(samples, 0);
+        } else source.buffer = audioBuffer(ctx, t, clip);
         source.connect(gain);
-        const offset = (t.kind === "audio" ? clip.trimStart : 0) + (begin - clip.start) * sec;
-        source.start(origin + (begin - fromBeat) * sec, offset, (finish - begin) * sec);
+        const offset = windowed && t.kind !== "audio" ? 0 :
+          (t.kind === "audio" ? clip.trimStart : 0) + (begin - clip.start) * sec;
+        pending.push({ source, at: (begin - fromBeat) * sec, offset, duration: (finish - begin) * sec });
         if (live) {
           sources.push(source);
           source.onended = () => { source.disconnect(); sources = sources.filter(s => s !== source); };
         }
       }
     }
+    const clock = typeof origin === "function" ? origin() : origin;
+    for (const part of pending) part.source.start(clock + part.at, part.offset, part.duration);
   }
   function currentBeat() {
     if (!playing) return cursor;
@@ -551,10 +798,12 @@
     return Math.min(loopEnd, startBeat + elapsed);
   }
   function pause(reset = false) {
+    stopPreview();
+    playbackRequest++;
     if (playing) cursor = currentBeat();
     playing = false; clearInterval(playbackTimer);
     for (const source of sources) { try { source.stop(); } catch {} source.disconnect(); }
-    sources = []; trackGains.clear();
+    sources = []; for (const gain of trackGains.values()) gain.disconnect(); trackGains.clear();
     if (reset) cursor = 0;
     $("play").textContent = "▶ Play"; $("play").setAttribute("aria-label", "Play");
     $("play").classList.remove("playing"); $("meter").value = 0; drawPlayhead();
@@ -564,31 +813,58 @@
     if (playing) { pause(); return; }
     const end = C.endBeat(project);
     if (!end) { report("Add audio, piano notes, or drums first."); return; }
+    const request = ++playbackRequest;
     try {
       const ctx = context(); await ctx.resume();
+      // Stop, edits, or another Play may happen while the audio device wakes.
+      if (request !== playbackRequest) return;
       if (cursor >= end) cursor = 0;
-      // Build buffers before establishing the clock, so synthesis cannot shift timing.
-      for (const t of project.tracks) for (const clip of t.clips) audioBuffer(ctx, t, clip);
       const range = looping && project.loop &&
         project.loop.start < project.loop.end && project.loop.start < end ? project.loop : null;
       const ls = range ? range.start : 0, le = range ? Math.min(range.end, end) : end;
       if (looping && (cursor < ls || cursor >= le)) cursor = ls;
       startBeat = cursor; loopStart = ls; loopEnd = le; startTime = ctx.currentTime + .045;
-      cycleSeconds = Math.max(.1, (le - ls) * 60 / project.bpm);
-      schedule(ctx, master, startTime, cursor, le, true);
       nextCycle = startTime + (le - cursor) * 60 / project.bpm;
+      let queuedBeat = cursor, queuedTime = startTime, cycleFrom = cursor;
+      let firstWindow = true;
+      const pump = () => {
+        // A bounded lookahead keeps long imports off the startup path. Freeze
+        // the horizon so an overloaded device cannot trap the UI in this loop.
+        const horizon = ctx.currentTime + .35;
+        while (queuedTime < horizon) {
+          if (queuedBeat >= le) {
+            if (!looping) break;
+            queuedBeat = ls; cycleFrom = ls;
+          }
+          const until = Math.min(le, queuedBeat + .25 * project.bpm / 60);
+          const origin = firstWindow ? () => {
+            // Establish the shared clock after the first small render so even
+            // dense opening chords start together, never at times in the past.
+            startTime = queuedTime = ctx.currentTime + .045;
+            nextCycle = startTime + (le - cursor) * 60 / project.bpm;
+            return queuedTime;
+          } : queuedTime;
+          schedule(ctx, master, origin, queuedBeat, until, true, true, cycleFrom, le);
+          firstWindow = false;
+          queuedTime += (until - queuedBeat) * 60 / project.bpm;
+          queuedBeat = until;
+        }
+      };
+      pump();
       playing = true;
       $("play").textContent = "Ⅱ Pause"; $("play").setAttribute("aria-label", "Pause");
       $("play").classList.add("playing");
       playbackTimer = setInterval(() => {
-        if (looping) {
-          while (nextCycle < audio.currentTime + .2) {
-            schedule(audio, master, nextCycle, ls, le, true); nextCycle += cycleSeconds;
-          }
-        } else if (audio.currentTime >= nextCycle) pause(true);
+        try {
+          pump();
+          if (!looping && audio.currentTime >= nextCycle) pause(true);
+        } catch (error) { pause(); report(`Playback failed: ${error.message}`, true); }
       }, 30);
       report(range ? `Looping bars ${ls / 4 + 1}–${le / 4}.` : "Playing audio, piano, and drums together.");
-    } catch (error) { pause(); report(`Playback failed: ${error.message}`, true); }
+    } catch (error) {
+      if (request !== playbackRequest) return;
+      pause(); report(`Playback failed: ${error.message}`, true);
+    }
   }
   function seek(beat) {
     const resume = playing; pause(); cursor = C.clamp(beat, 0, beatsShown()); drawPlayhead();
@@ -790,7 +1066,7 @@
     document.querySelector(".main-column").scrollTop = 0;
   }
   function setEditor(open) {
-    if (!open) { setEditorFocus(false); }
+    if (!open) { stopPreview(); setEditorFocus(false); }
     editorOpen = open;
     document.getElementById("editor").classList.toggle("collapsed", !open);
     document.getElementById("editor-toggle").setAttribute("aria-expanded", String(open));
@@ -799,6 +1075,7 @@
   }
   function renderEditor() {
     const pair = selectedPair();
+    if (preview && preview.clipId !== pair?.clip.id) stopPreview();
     $("editor-focus").hidden = !pair;
     if (!pair) setEditorFocus(false);
     if (pair && pair.clip.id !== lastEditorClip) setEditor(true);
@@ -816,7 +1093,22 @@
       $("trim-in").value = +clip.trimStart.toFixed(3); $("trim-out").value = +clip.trimEnd.toFixed(3);
       $("trim-out").max = assets.get(clip.assetId).buffer.duration;
       waveform($("audio-wave"), assets.get(clip.assetId).buffer, clip.trimStart, clip.trimEnd);
+      const duration = clip.trimEnd - clip.trimStart;
+      $("phrase-duration").textContent = `${duration.toFixed(2)} s selected`;
+      const reason = duration > 60 ? "Choose a shorter phrase: 60 seconds maximum." : duration < .1 ? "Choose at least 0.1 seconds of audio." :
+        project.tracks.length >= 32 ? "All 32 tracks are in use. Remove a track to make room for notes." : "";
+      $("extract-melody").disabled = !!reason;
+      $("melody-eligibility").textContent = reason; $("melody-eligibility").hidden = !reason;
       return;
+    }
+    const extraction = t.kind === "piano" && t.melodyExtraction;
+    $("melody-review").hidden = !extraction;
+    if (extraction) {
+      const count = t.clips.reduce((sum, region) => sum + region.notes.length, 0);
+      $("melody-result-title").textContent = `${count} editable note${count === 1 ? "" : "s"}`;
+      $("preview-original").disabled = !assets.has(extraction.assetId);
+      $("return-source").disabled = !project.tracks.some(track => track.kind === "audio" && track.clips.some(c => c.id === extraction.sourceClipId));
+      $("melody-result-hint").textContent = assets.has(extraction.assetId) ? "Compare the phrase, then adjust the notes below. Listening leaves your mix settings alone." : "The original audio is no longer in this session. Your notes are still editable.";
     }
     page = C.clamp(page, 0, Math.ceil(clip.length / 4) - 1);
     $("page-label").textContent = `Bar ${page + 1} of ${Math.ceil(clip.length / 4)}`;
@@ -902,6 +1194,15 @@
   }
 
   $("add-audio").onclick = $("empty-audio").onclick = () => $("audio-file").click();
+  $("record-voice").onclick = $("empty-record").onclick = recordVoice;
+  $("extract-melody").onclick = extractMelody;
+  $("preview-audio").onclick = () => listenPreview("audio");
+  $("preview-original").onclick = () => listenPreview("original");
+  $("preview-melody").onclick = () => listenPreview("melody");
+  $("return-source").onclick = () => {
+    const id = selectedPair()?.t.melodyExtraction?.sourceClipId;
+    if (id) { selectClip(id); $("preview-audio").focus({ preventScroll: true }); }
+  };
   $("audio-file").onchange = e => { void importAudio([...e.target.files]); e.target.value = ""; };
   $("add-piano").onclick = () => addTrack("piano");
   $("add-drums").onclick = () => addTrack("drums");

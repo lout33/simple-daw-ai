@@ -31,3 +31,4 @@ midi_audio/
 *.pth
 session.json
 agent_commands.jsonl
+vendor/melody/
