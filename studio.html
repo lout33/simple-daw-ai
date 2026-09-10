@@ -64,7 +64,8 @@
         <label><input id="select-all-tracks" type="checkbox"> All tracks</label>
         <button id="remove-selected" class="danger" disabled>Remove selected tracks</button>
         <span id="selection-label">Select tracks to manage them, or a region to edit.</span>
-        <div id="region-actions" hidden><button id="edit-region">Edit region</button><button id="quick-duplicate">Duplicate region</button><button id="quick-remove" class="danger">Remove region</button></div>
+        <div id="region-actions" hidden><button id="edit-region">Edit region</button><button id="export-midi" hidden aria-describedby="midi-export-hint">Export MIDI</button><button id="quick-duplicate">Duplicate region</button><button id="quick-remove" class="danger">Remove region</button></div>
+        <span id="midi-export-hint" hidden role="status"></span>
         <button id="clear-selection" hidden>Clear selection</button>
       </div>
       <div class="arrangement-scroll" id="arrangement-scroll">

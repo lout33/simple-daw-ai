@@ -3,7 +3,7 @@
   "private": true,
   "scripts": {
     "build:melody": "node scripts/build-melody.mjs",
-    "test": "node --test test_studio_core.cjs test_midi_vocal.cjs test_melody.cjs"
+    "test": "node --test test_studio_core.cjs test_midi_vocal.cjs test_melody.cjs test_midi_export.cjs"
   },
   "dependencies": {
     "@spotify/basic-pitch": "1.0.1",

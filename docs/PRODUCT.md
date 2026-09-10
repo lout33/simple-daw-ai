@@ -34,6 +34,9 @@ Import MIDI, Save session, Export WAV.
   also autosaves a local draft via IndexedDB.
 - Export renders the whole arrangement offline to stereo 44.1 kHz WAV and
   refuses silent or clipped output instead of auto-normalizing.
+- Export MIDI beside a selected piano region downloads its notes as standard
+  type 0 MIDI with tempo, 4/4, and arrangement position (leading silence).
+  See [MIDI export](MIDI-EXPORT.md) for scope and vocal alignment.
 - Explicit MVP limits: max 32 tracks, 10 minutes, 80 MB of audio, 4/4 only,
   no audio time-stretching.
 

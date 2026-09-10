@@ -176,6 +176,45 @@
     }
     return buffer;
   }
+  // Type 0 SMF, one melody on channel 1. Absolute arrangement beats retain
+  // leading silence; importing/rendering from song origin preserves alignment.
+  function exportMidi(project, clipId) {
+    if (typeof clipId !== "string" || !clipId) throw new Error("Select one piano region to export MIDI.");
+    const checked = validate(project);
+    const t = checked.tracks.find(t => t.clips.some(c => c.id === clipId));
+    if (!t || t.kind !== "piano") throw new Error("Select one piano region to export MIDI.");
+    const clip = t.clips.find(c => c.id === clipId);
+    if (!clip.notes.length) throw new Error("This piano region is empty. Add notes before exporting MIDI.");
+    const ppqn = 9600, events = [], ends = new Map();
+    const notes = clip.notes.map(n => ({ ...n,
+      on: Math.round((clip.start + n.beat) * ppqn),
+      off: Math.round((clip.start + n.beat + n.duration) * ppqn),
+    })).sort((a, b) => a.on - b.on || a.pitch - b.pitch || a.off - b.off || a.velocity - b.velocity);
+    for (const n of notes) {
+      // Same-pitch overlap has ambiguous note-off pairing in MIDI receivers.
+      if ((ends.get(n.pitch) ?? -1) > n.on)
+        throw new Error("Overlapping notes of the same pitch cannot be exported reliably. Shorten or move those notes first.");
+      ends.set(n.pitch, n.off);
+      events.push({ tick: n.on, order: 1, pitch: n.pitch, data: [0x90, n.pitch, Math.max(1, Math.round(n.velocity * 127))] });
+      events.push({ tick: n.off, order: 0, pitch: n.pitch, data: [0x80, n.pitch, 0] });
+    }
+    events.sort((a, b) => a.tick - b.tick || a.order - b.order || a.pitch - b.pitch);
+    const tempo = Math.round(60000000 / checked.bpm);
+    const bytes = [0, 0xff, 0x51, 3, tempo >>> 16, (tempo >>> 8) & 255, tempo & 255,
+      0, 0xff, 0x58, 4, 4, 2, 24, 8];
+    const vlq = value => {
+      const result = [value & 127];
+      while ((value = Math.floor(value / 128))) result.unshift((value & 127) | 128);
+      return result;
+    };
+    let tick = 0;
+    for (const e of events) { bytes.push(...vlq(e.tick - tick), ...e.data); tick = e.tick; }
+    bytes.push(...vlq(Math.max(tick, Math.round((clip.start + clip.length) * ppqn)) - tick), 0xff, 0x2f, 0);
+    const out = new Uint8Array(22 + bytes.length), view = new DataView(out.buffer);
+    out.set([77, 84, 104, 100, 0, 0, 0, 6, 0, 0, 0, 1, ppqn >>> 8, ppqn & 255, 77, 84, 114, 107]);
+    view.setUint32(18, bytes.length); out.set(bytes, 22);
+    return out;
+  }
   // SMF types 0/1, PPQN. Retain the tempo map for accurate import timing.
   function parseMidi(buffer) {
     const v = new DataView(buffer);
@@ -289,7 +328,7 @@
       const group = { ...source, notes: source.notes.map(n => {
         const beat = midiBeatToSeconds(n.beat, tempoMap) * next.bpm / 60;
         const end = midiBeatToSeconds(n.beat + n.duration, tempoMap) * next.bpm / 60;
-        return { ...n, beat, duration: Math.max(.01, end - beat) };
+        return { ...n, beat, duration: Math.max(.01, end - beat), velocity: Math.max(.01, n.velocity) };
       }) };
       const t = track(group.kind, next.tracks.length + 1);
       t.midiImport = { id: importId, name: filename.slice(0, 200) };
@@ -464,5 +503,5 @@
   }
 
   return { uid, clamp, copy, drums, blank, track, region, length, endBeat, audible,
-    validate, duplicate, duplicateTrack, midiSiblings, noteName, synth, wav, parseMidi, midiBeatToSeconds, appendMidi, appendMelody, COMMAND_OPS, applyCommand };
+    validate, duplicate, duplicateTrack, midiSiblings, noteName, synth, wav, exportMidi, parseMidi, midiBeatToSeconds, appendMidi, appendMelody, COMMAND_OPS, applyCommand };
 });

@@ -120,3 +120,20 @@ The runners require agent-browser and use fresh disposable browser sessions.
 `test_studio_browser.js` is evaluated in another fresh browser after clicking
 Return to start to unlock audio. Desktop screenshots were inspected.
 No real songs or existing drafts were edited by these checks.
+
+## Selected-region MIDI export (2026-09-09)
+
+- `npm test`: 59 passing tests, including five MIDI export tests with an
+  independent SMF event reader and the studio importer. Covers tempo, 4/4,
+  fractional placement/duration, velocities, ordering, selection scope,
+  determinism, input preservation, rejected selections and same-pitch overlaps.
+- `node scripts/test-midi-export-browser.cjs`: passed in a unique browser on
+  read-only loopback port 18104. Actual file download matched serializer bytes;
+  reimport preserved melody timing and excluded accompaniment. Draft, region
+  and note selection, undo/redo, import undo, empty feedback and hidden actions
+  for drum/batch/missing selection passed. No page overflow at 1280/600px;
+  the 1280px screenshot was visually inspected.
+- All fixtures/downloads were synthetic and temporary. No active browser
+  draft, real song, recording, or Synthesizer V project was used.
+- These checks establish automated MIDI interoperability, not Synthesizer V
+  import compatibility or listening approval. See [scope](MIDI-EXPORT.md).

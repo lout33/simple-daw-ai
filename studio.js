@@ -685,6 +685,12 @@
     $("remove-selected").textContent = count ? `Remove ${count} track${count === 1 ? "" : "s"}` : "Remove selected tracks";
     $("clear-selection").hidden = !count && !pair;
     $("region-actions").hidden = !pair || !!count;
+    const canExport = pair?.t.kind === "piano" && !count;
+    $("export-midi").hidden = !canExport;
+    $("midi-export-hint").hidden = !canExport;
+    $("midi-export-hint").textContent = canExport ? (pair.clip.notes.length
+      ? "MIDI keeps song position, including leading silence. Return a vocal rendered from bar 1 to beat 0."
+      : "Empty piano region: add notes before exporting MIDI.") : "";
     $("selection-label").textContent = count ? `${count} track${count === 1 ? "" : "s"} selected` :
       pair ? `${pair.clip.name} · ${beatLabel(pair.clip.start)}` : "Select a region to edit, or check tracks to manage them.";
   }
@@ -1255,6 +1261,20 @@
   $("remove-selected").onclick = () => removeTracks([...checkedTracks]);
   $("clear-selection").onclick = () => { checkedTracks.clear(); selected = null; noteId = ""; render(); };
   $("quick-duplicate").onclick = duplicateRegion;
+  $("export-midi").onclick = () => {
+    try {
+      if (checkedTracks.size) throw new Error("Select one piano region to export MIDI.");
+      const bytes = C.exportMidi(project, selected), pair = selectedPair();
+      const name = pair.clip.name.replace(/[^a-zA-Z0-9 _-]/g, "").trim() || "melody";
+      download(new Blob([bytes], { type: "audio/midi" }), `${name}-song-position.mid`);
+      $("midi-export-hint").textContent = "MIDI download prepared with song position. Render from bar 1 and place the vocal WAV at beat 0.";
+      report("Selected piano region exported as MIDI with session tempo and 4/4 meter.");
+    } catch (error) {
+      $("midi-export-hint").hidden = false;
+      $("midi-export-hint").textContent = error.message;
+      report(error.message, true);
+    }
+  };
   $("quick-remove").onclick = removeRegion;
   $("edit-region").onclick = () => {
     if (document.body.classList.contains("timeline-focused")) $("timeline-focus").click();

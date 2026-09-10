@@ -73,6 +73,7 @@ latency, other browsers, and transcription quality on real singing have
 not been verified by this review. Tests use synthetic microphone input;
 they do not establish listening approval. Extraction is limited to
 0.1–60 seconds and needs human correction, especially for mixed/noisy audio.
-The result is editable notes within a `.simpledaw` session; `.mid` file
-export is not implemented. Generated bundles, model weights, recordings,
+The result is editable notes within a `.simpledaw` session. Selected piano
+regions now support [MIDI export](MIDI-EXPORT.md); external singing-app import
+and listening are separate validation steps. Generated bundles, model weights, recordings,
 and test media remain outside Git.

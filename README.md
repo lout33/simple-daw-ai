@@ -31,8 +31,8 @@ Installation downloads the dependencies and model. After that, extraction
 runs on this device without uploading audio. Generated assets in
 `vendor/melody/` are excluded from Git; rebuild them after a fresh checkout.
 Recording and MIDI import work without these optional assets. Extraction
-creates editable piano notes in the session; exporting a `.mid` file is not
-supported yet. Review inferred notes by listening and editing them.
+creates editable piano notes in the session; select a piano region and use
+**Export MIDI** to download its notes. Review inferred notes by listening and editing them.
 
 ## The studio
 
@@ -56,6 +56,11 @@ supported yet. Review inferred notes by listening and editing them.
   removes the selection, Cmd/Ctrl+D duplicates a region, and Escape clears it.
   In the piano editor, Delete removes only the selected note, never the region.
   Undo/redo restores edits. These shortcuts do not interfere with typing.
+- **Export MIDI** beside a selected piano region downloads only that region,
+  with session tempo and 4/4 meter. Leading silence retains song position.
+  Render the vocal from bar 1 in your singing app, then import its WAV at beat 0
+  (Return to start first). See [MIDI export](docs/MIDI-EXPORT.md) for precision,
+  overlap limits, and the external singing workflow.
 - **Record voice** opens a setup screen showing placement, tempo, and take
   limit. **Start recording** opens the microphone, counts in four beats,
   then records up to 60 seconds. Follow the timer and input meter; **Stop and
@@ -134,8 +139,8 @@ Use original or synthetic audio you have permission to use.
 
 - The unified studio is the product surface; the legacy editors are kept
   for reference and are not linked from the studio.
-- The studio has no `.mid` file export (import only), no audio
-  time-stretching, and no per-region loops.
+- MIDI export covers one selected piano region, with song position retained.
+  No whole-session/drum MIDI export, audio time-stretching, or per-region loops.
 - Studio piano/drum voices are deliberately simple synths; imported audio
   plays as-is.
 - External singing apps and voice models are deliberately not bundled.

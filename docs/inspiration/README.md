@@ -33,8 +33,9 @@ unifying them is future work, not a completed feature.
 3. Beat section: four editable drum lanes share the note map, transport, tempo, loop, playhead, and undo/redo.
 4. MIDI transport: an eight-bar blank sketch, editable loop region, snap on/off, and ruler seeking.
 
-Later, not now: velocity lane, MIDI file export, wiring the piano roll into the
-audio `timeline.json` clips, mixer channel strips.
+For these legacy editors, later: velocity lane, MIDI file export, wiring the piano roll into the
+audio `timeline.json` clips, mixer channel strips. The unified studio now supports
+[selected-region MIDI export](../MIDI-EXPORT.md).
 
 ## Interactive piano and ear-training resources
 
