@@ -811,6 +811,7 @@
   async function play() {
     if (busy) return;
     if (playing) { pause(); return; }
+    stopPreview();
     const end = C.endBeat(project);
     if (!end) { report("Add audio, piano notes, or drums first."); return; }
     const request = ++playbackRequest;

@@ -26,9 +26,12 @@
     (n >>> 24) & 255,(n >>> 16) & 255,(n >>> 8) & 255,n & 255,...events]);
   await upload("midi-file", new File([bytes], "long-test.mid", { type: "audio/midi" }));
   const start = AudioBufferSourceNode.prototype.start;
+  const stop = AudioBufferSourceNode.prototype.stop;
+  const stopped = new Set();
+  AudioBufferSourceNode.prototype.stop = function (...args) { stopped.add(this); return stop.apply(this, args); };
   let calls = [], clicked = 0;
   AudioBufferSourceNode.prototype.start = function (...args) {
-    calls.push({ ms: performance.now() - clicked, at: args[0], now: this.context.currentTime, length: this.buffer.length });
+    calls.push({ source: this, ms: performance.now() - clicked, at: args[0], now: this.context.currentTime, length: this.buffer.length });
     return start.apply(this, args);
   };
   try {
@@ -55,6 +58,24 @@
     assert(calls.length >= 7, "Loop did not repeat.");
     assert(calls.every((c, i) => c.at >= c.now && (!i || Math.abs(c.at - calls[i-1].at - .25) < 1e-8)),
       "Loop windows have a gap, overlap, or late start.");
-    return { startupMs, checks: ["long MIDI", "bounded synthesis", "pause", "seek", "cancel startup", "loop continuity"] };
-  } finally { $("stop").click(); AudioBufferSourceNode.prototype.start = start; }
+    $("stop").click();
+    await session(C.blank());
+    const pcm = Float32Array.from({ length: 88200 }, (_, i) => .1 * Math.sin(i * 2 * Math.PI * 220 / 44100));
+    await upload("audio-file", new File([C.wav([pcm], 44100)], "preview.wav", { type: "audio/wav" }));
+    document.querySelector(".clip").click();
+    calls = []; $("preview-audio").click(); await sleep(100);
+    assert($("preview-audio").getAttribute("aria-pressed") === "true", "Preview did not start.");
+    const audition = calls[0].source;
+    $("play").click(); await sleep(100);
+    assert(stopped.has(audition), "Play left the isolated preview sounding alongside the arrangement.");
+    assert($("preview-audio").getAttribute("aria-pressed") === "false", "Play left the preview button active.");
+    $("stop").click();
+    // Both operations await the audio device: Play must also invalidate a
+    // preview request that has not created its source yet.
+    calls = []; $("preview-audio").click(); $("play").click(); await sleep(100);
+    assert($("play").classList.contains("playing"), "Arrangement did not start after pending preview.");
+    assert(calls.length === 1 && $("preview-audio").getAttribute("aria-pressed") === "false",
+      "Pending preview started after arrangement playback.");
+    return { startupMs, checks: ["long MIDI", "bounded synthesis", "pause", "seek", "cancel startup", "loop continuity", "active preview handoff", "pending preview cancellation"] };
+  } finally { $("stop").click(); AudioBufferSourceNode.prototype.start = start; AudioBufferSourceNode.prototype.stop = stop; }
 })();
