@@ -84,6 +84,28 @@
     if (c.notes) c.notes.forEach(n => { n.id = uid(); });
     return c;
   }
+  function duplicateTrack(source) {
+    const t = copy(source);
+    t.id = uid(); t.name = (source.name + " (copy)").slice(0, 200);
+    // Explicitly opt out of import grouping, including legacy filename matching.
+    // Missing metadata means an older session; null means an independent copy.
+    t.midiImport = null;
+    for (const c of t.clips) {
+      c.id = uid();
+      if (c.notes) c.notes.forEach(n => { n.id = uid(); });
+    }
+    return t;
+  }
+  function midiSiblings(project, source) {
+    if (source.midiImport?.id)
+      return project.tracks.filter(t => t.midiImport?.id === source.midiImport.id).map(t => t.id);
+    if (source.midiImport !== undefined) return [];
+    // Older sessions have no import ID; recognize their original MIDI region names.
+    const name = source.clips[0]?.name;
+    if (!name || !/\.midi?$/i.test(name)) return [];
+    return project.tracks.filter(t => t.midiImport === undefined && t.clips.length &&
+      t.clips.every(c => c.name === name)).map(t => t.id);
+  }
   function noteName(n) {
     return ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"][n % 12] + (Math.floor(n / 12) - 1);
   }
@@ -147,8 +169,7 @@
     }
     return buffer;
   }
-  // SMF types 0/1, PPQN. Tempo-map/time-signature changes are reported, not
-  // silently mistaken for time-stretched audio. Notes retain musical beats.
+  // SMF types 0/1, PPQN. Retain the tempo map for accurate import timing.
   function parseMidi(buffer) {
     const v = new DataView(buffer);
     let p = 0;
@@ -227,11 +248,66 @@
       for (const [key, queue] of active) while (queue.length) close(key, tick);
     }
     tempos.sort((a, b) => a.tick - b.tick);
-    if (tempos.length > 1) warnings.add("Tempo changes are flattened to the session tempo.");
+    const tempoMap = [{ beat: 0, bpm: 120 }];
+    for (const tempo of tempos) {
+      const entry = { beat: tempo.tick / division, bpm: tempo.bpm };
+      if (tempoMap[tempoMap.length - 1].beat === entry.beat) tempoMap.pop();
+      tempoMap.push(entry);
+    }
+    if (tempoMap.length > 1) warnings.add("MIDI tempo changes preserved in note timing.");
     const result = [...groups.values()].filter(g => g.notes.length);
     if (!result.length) throw new Error("No supported notes found in this MIDI file");
-    return { groups: result, bpm: tempos[0]?.bpm || 120, warnings: [...warnings] };
+    return { groups: result, bpm: tempoMap[0].bpm, tempoMap, warnings: [...warnings] };
   }
+  // Convert source beats through every tempo segment to seconds, then to the
+  // session grid. Importing into an existing song must not change its speed.
+  function midiBeatToSeconds(beat, tempoMap) {
+    let seconds = 0, previous = 0, bpm = 120;
+    for (const entry of tempoMap) {
+      if (entry.beat > beat) break;
+      seconds += (entry.beat - previous) * 60 / bpm;
+      previous = entry.beat; bpm = entry.bpm;
+    }
+    return seconds + (beat - previous) * 60 / bpm;
+  }
+  // Build the complete import before committing it to the browser's undo history.
+  function appendMidi(project, parsed, filename, start = 0) {
+    const next = copy(project);
+    if (!next.tracks.length) next.bpm = clamp(Math.round(parsed.bpm), 40, 240);
+    if (next.tracks.length + parsed.groups.length > 32)
+      throw new Error("The studio supports up to 32 tracks. Import fewer MIDI parts.");
+    const importId = uid();
+    const tempoMap = parsed.tempoMap || [{ beat: 0, bpm: parsed.bpm }];
+    for (const source of parsed.groups) {
+      const group = { ...source, notes: source.notes.map(n => {
+        const beat = midiBeatToSeconds(n.beat, tempoMap) * next.bpm / 60;
+        const end = midiBeatToSeconds(n.beat + n.duration, tempoMap) * next.bpm / 60;
+        return { ...n, beat, duration: Math.max(.01, end - beat) };
+      }) };
+      const t = track(group.kind, next.tracks.length + 1);
+      t.midiImport = { id: importId, name: filename.slice(0, 200) };
+      t.name = filename.replace(/\.[^.]+$/, "").slice(0, 100) +
+        ` · ${group.kind} ${next.tracks.length + 1}`;
+      const end = group.notes.reduce((end, n) => Math.max(end, n.beat + n.duration), 0);
+      if ((start + end) * 60 / next.bpm > 600)
+        throw new Error("MVP sessions are limited to 10 minutes.");
+      // Group onsets into 16-bar regions, allowing sustained notes to extend
+      // beyond a group boundary rather than retriggering or creating tiny tails.
+      for (let offset = 0; offset < end; offset += 64) {
+        const notes = group.notes.filter(n => n.beat >= offset && n.beat < offset + 64)
+          .map(n => ({ ...n, id: uid(), beat: n.beat - offset }));
+        if (!notes.length) continue;
+        const r = region(group.kind, offset + start);
+        const regionEnd = notes.reduce((end, n) => Math.max(end, n.beat + n.duration), .25);
+        r.length = Math.max(.25, Math.ceil(regionEnd * 4) / 4);
+        r.notes = notes; r.name = filename.slice(0, 120); t.clips.push(r);
+      }
+      next.tracks.push(t);
+    }
+    return validate(next);
+  }
+  // Transcription times are relative to the trimmed audio, not the playhead.
+  // Keep the source and session tempo unchanged; never quantize a performance.
   // Agent command engine. applyCommand(project, {op, args}) returns a new,
   // validated project or throws. Track refs: id string or 1-based index.
   // Clip refs: id string or 1-based index within the resolved track.
@@ -341,5 +417,5 @@
   }
 
   return { uid, clamp, copy, drums, blank, track, region, length, endBeat, audible,
-    validate, duplicate, noteName, synth, wav, parseMidi, COMMAND_OPS, applyCommand };
+    validate, duplicate, duplicateTrack, midiSiblings, noteName, synth, wav, parseMidi, midiBeatToSeconds, appendMidi, COMMAND_OPS, applyCommand };
 });

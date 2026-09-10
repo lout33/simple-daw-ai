@@ -96,3 +96,27 @@ review was performed. MIDI and audio arrangements are not yet unified.
 The planned backend worker stopped after a cancelled permission request and
 made no changes. The main thread completed and validated the backend using
 the new project's own environment, without retrying that cancelled source-environment command.
+
+
+## Timeline and everyday editing UI
+
+This commit adds track/region management, a recoverable sessions sidebar,
+non-destructive MIDI batch import with source tempo retained, timeline snap
+and anchored zoom, focus mode, and scroll-preserving controls for large
+arrangements. Recording, transcription, and playback optimization are separate.
+
+The exact UI-only snapshot passed 46 Node checks, 11 studio browser workflows,
+and both real-pointer timeline runners (including 24-track scroll retention).
+Browser tests used a read-only static server on loopback port 18104 with
+fresh browser sessions; runner origins were adjusted only in temporary copies.
+The studio workflows cover MIDI timing, import/duplication/removal, session
+stashing and templates, source preservation through New/Undo, portable save
+and reopen, shared-clock playback, and non-silent, unclipped WAV export.
+
+Run `node --test test_studio_core.cjs test_midi_vocal.cjs` for core checks.
+For browser checks, serve this directory read-only on loopback port 18094,
+then run `node test_timeline_ui.cjs` and `node test_many_tracks_ui.cjs`.
+The runners require agent-browser and use fresh disposable browser sessions.
+`test_studio_browser.js` is evaluated in another fresh browser after clicking
+Return to start to unlock audio. Desktop screenshots were inspected.
+No real songs or existing drafts were edited by these checks.

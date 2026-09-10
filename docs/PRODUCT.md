@@ -48,3 +48,64 @@ or a new framework merely because the source experiments used them.
 Luis can create a short arrangement, hear it, change it, reopen it without
 losing edits, and export what he heard. Use a synthetic or original test
 fixture, not copied songs or private recordings.
+
+
+## Everyday editing MVP pass (2026-09-09)
+
+A basic action must be visible where its object lives. Track management cannot
+require a selected region: empty tracks need to remain editable and removable.
+
+This pass covers direct track renaming, duplicate/remove controls on every row,
+checkbox selection and batch removal, selecting every part of a MIDI import,
+region actions beside the timeline, Fit song, and an undoable New session.
+
+## Session sidebar pass (2026-09-09)
+
+Testing a new idea must never cost the previous idea. The left sidebar is the
+fast path: New session, four quick-start templates (Blank, Piano sketch,
+Drum beat, Piano + Drums at 90 BPM), and a Recent sessions list.
+
+- Replacing the draft (New, Open session, or any template) stashes the current
+  arrangement into Recent sessions first, persisted in IndexedDB (max 8,
+  oldest pruned first when storage pressure demands it).
+- A stashed session reopens with one click and is deleted behind an explicit
+  confirmation. Storage failure degrades to an in-tab warning, never data loss.
+- Templates are validated `StudioCore` arrangements; Undo still restores the
+  previous arrangement after a template start, same as New always did.
+
+## Fixed-viewport shell (2026-09-09)
+
+Everything fits the window: the page no longer scrolls. Header, transport,
+arrangement toolbar, seek row, and footer stay pinned; the timeline scrolls
+inside its own pane, and the sessions panel scrolls with pinned Open/Save.
+The region editor starts collapsed (toggle button in its header, or `E`) and
+opens automatically when a region is selected; tall editors scroll internally
+so the timeline never disappears. The one-time import hint hides once tracks
+exist.
+
+## Panel de-duplication (2026-09-09)
+
+One home per action. The top header keeps only Export WAV and a panel
+show/hide toggle (button or `S`); New session, Open session, and Save session
+live only in the sidebar. The hidden panel leaves layout entirely so the
+timeline gains the full width.
+New session and batch removal ask for confirmation with Cancel initially
+focused. Single-region/track removal stays immediate and undoable. In the piano
+editor, Delete targets only the selected note; held Delete cannot cascade into
+deleting its region. Adding or dragging a region clears track checkboxes so
+the selection toolbar always describes the action's actual target.
+Removal changes the arrangement only; original audio assets remain available to
+Undo. New MIDI imports carry a group ID, so importing the same filename twice
+creates independent groups. Older MIDI sessions use matching region filenames
+as a fallback for selecting their parts; newly duplicated tracks explicitly
+opt out of this fallback and remain independent.
+
+Acceptance: create/import an idea, rename an empty track, remove one region
+without removing its track, remove a MIDI's parts together, undo/redo, duplicate
+without sharing note IDs, start fresh and undo, save/reopen, and fit a long song.
+Text editing must never trigger the arrangement's Delete shortcut. Automated
+and browser checks establish behavior; Luis's use establishes ease and taste.
+
+Next candidates, outside this pass: split at playhead, move notes directly,
+track reordering, instrument choice, and a recoverable session browser. Keep
+these pending until the everyday workflow above is working well.

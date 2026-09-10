@@ -1,8 +1,9 @@
-/* One arrangement, one audio clock. No libraries, uploads, or source-file writes. */
+/* One arrangement, one audio clock. Local-first timeline and editing. */
 (() => {
   "use strict";
   const C = window.StudioCore, $ = id => document.getElementById(id);
   let project = C.blank(), assets = new Map(), selected = null, noteId = "";
+  let checkedTracks = new Set();
   let page = 0, zoom = 32, cursor = 0, undo = [], redo = [], dirty = false;
   let audio, master, analyser, sources = [], trackGains = new Map(), soundCache = new Map();
   let playing = false, looping = false, startTime = 0, startBeat = 0, loopStart = 0, loopEnd = 0;
@@ -32,6 +33,11 @@
   };
   const beatsShown = () => Math.max(32, Math.ceil((C.endBeat(project) + 8) / 4) * 4);
   const secondsLabel = seconds => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
+  const beatLabel = beat => `Bar ${Math.floor(beat / 4) + 1} · Beat ${+(beat % 4 + 1).toFixed(2)}`;
+  const snapBeat = (beat, bypass = false) => {
+    const step = bypass ? 0 : +$("snap").value;
+    return C.clamp(step ? Math.round(beat / step) * step : beat, 0, 4096);
+  };
   const usedAssets = (p = project) => new Set(p.tracks.flatMap(t => t.kind === "audio" ? t.clips.map(c => c.assetId) : []));
   const assetSamples = list => [...list].reduce((sum, a) => sum + a.buffer.length * a.buffer.numberOfChannels, 0);
 
@@ -179,7 +185,7 @@
     if (!file) return;
     await exclusive(async () => {
       if (file.size > 115_000_000) throw new Error("Session is too large (115 MB file limit).");
-      if (dirty && !confirm("Replace this draft? Save session first if you want to keep a separate copy.")) return;
+      if (dirty) await stashCurrent("The opened session replaced your draft.");
       report("Opening session…"); pause();
       const raw = JSON.parse(await file.text());
       if (!Array.isArray(raw.assets)) throw new Error("Choose a Simple DAW .simpledaw session.");
@@ -194,9 +200,176 @@
       delete bundle.project.assets;
       const loaded = await loadBundle(bundle);
       clearTimeout(saveTimer);
-      project = loaded.project; assets = loaded.assets; selected = null; noteId = "";
+      project = loaded.project; assets = loaded.assets; checkedTracks.clear(); selected = null; noteId = "";
       undo = []; redo = []; cursor = 0; page = 0; soundCache.clear(); dirty = false;
       render(); await saveDraft(); report("Session opened. Audio, piano, and drums are ready.");
+    });
+  }
+
+  // Recent sessions: replacing the draft (New, Open, template) stashes the
+  // current work here first, so testing a new idea never loses the last one.
+  const MAX_STASHES = 8, STASH_LIMIT_BYTES = 240_000_000;
+  let stashes = [];
+  const stashLabel = bundle => {
+    const t = bundle.project.tracks.length;
+    const notes = bundle.project.tracks.reduce((sum, tr) =>
+      sum + tr.clips.reduce((s, c) => s + (c.notes?.length || 0), 0), 0);
+    const audio = bundle.assets.filter(a => a.bytes?.byteLength).length;
+    const bits = [`${t} track${t === 1 ? "" : "s"}`];
+    if (notes) bits.push(`${notes} note${notes === 1 ? "" : "s"}`);
+    if (audio) bits.push("audio");
+    bits.push(`${bundle.project.bpm} BPM`);
+    return bits.join(" · ");
+  };
+  function renderStashes() {
+    const list = $("stash-list"), empty = $("stash-empty");
+    list.replaceChildren();
+    empty.hidden = stashes.length > 0;
+    stashes.forEach((entry, index) => {
+      const li = element("li", "stash-item");
+      const open = button(entry.project.name || "Untitled", () => openStash(index),
+        `Open stashed session ${entry.project.name || index + 1}`);
+      open.className = "stash-open";
+      const info = element("span", "stash-info", stashLabel(entry));
+      info.title = new Date(entry.at).toLocaleString();
+      const del = button("✕", () => removeStash(index), `Delete stashed session ${entry.project.name || index + 1}`);
+      del.className = "stash-delete danger";
+      li.append(open, info, del);
+      list.append(li);
+    });
+  }
+  function readStashBytes(entry) {
+    let total = 0;
+    for (const a of entry.assets) {
+      if (a.bytes instanceof ArrayBuffer) total += a.bytes.byteLength;
+      else if (typeof a.bytes?.length === "number") total += a.bytes.length;
+      else return Infinity;
+    }
+    return total;
+  }
+  function pruneStashes() {
+    while (stashes.length > MAX_STASHES ||
+           (stashes.length > 1 && stashes.reduce((sum, s) => sum + readStashBytes(s), 0) > STASH_LIMIT_BYTES))
+      stashes.pop();
+  }
+  async function stashCurrent(reason) {
+    if (!project.tracks.length) return false;
+    const media = [...usedAssets()].map(id => {
+      const a = assets.get(id);
+      return { id, name: a.name, type: a.type, bytes: a.bytes };
+    });
+    const entry = { at: Date.now(), project: C.copy(project), assets: media };
+    stashes.unshift(entry);
+    pruneStashes();
+    try {
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction("drafts", "readwrite");
+        tx.objectStore("drafts").put(stashes, "stashes");
+        tx.oncomplete = resolve; tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error || new Error("Stash save cancelled"));
+      });
+      renderStashes();
+      return true;
+    } catch {
+      renderStashes();
+      report(`Kept your previous session in this tab only (browser storage is full or unavailable). ${reason}`, true);
+      return false;
+    }
+  }
+  async function openStash(index) {
+    const entry = stashes[index];
+    if (!entry || busy) return;
+    await exclusive(async () => {
+      report("Opening stashed session…"); pause();
+      const loaded = await loadBundle({ project: C.copy(entry.project),
+        assets: entry.assets.map(a => ({ ...a, bytes: a.bytes instanceof ArrayBuffer ? a.bytes.slice(0) : a.bytes })) });
+      clearTimeout(saveTimer);
+      project = loaded.project; assets = loaded.assets; checkedTracks.clear(); selected = null; noteId = "";
+      undo = []; redo = []; cursor = 0; page = 0; soundCache.clear(); dirty = false;
+      render(); await saveDraft(); report(`Reopened ${project.name || "stashed session"}. It stays in the recent list.`);
+    });
+  }
+  async function removeStash(index) {
+    const entry = stashes[index];
+    if (!entry) return;
+    confirmEdit(`Forget "${entry.project.name || "this session"}"?`,
+      "The stashed copy is removed from this browser. Your current arrangement and any saved .simpledaw files stay untouched.",
+      "Forget session", async () => {
+        stashes.splice(index, 1);
+        try {
+          await new Promise((resolve, reject) => {
+            const tx = db.transaction("drafts", "readwrite");
+            tx.objectStore("drafts").put(stashes, "stashes");
+            tx.oncomplete = resolve; tx.onerror = () => reject(tx.error);
+          });
+        } catch { /* keep the in-memory list accurate even if storage fails */ }
+        renderStashes();
+        report("Stashed session forgotten.");
+      });
+  }
+  async function loadStashes() {
+    if (!db) return;
+    try {
+      const saved = await new Promise((resolve, reject) => {
+        const req = db.transaction("drafts").objectStore("drafts").get("stashes");
+        req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error);
+      });
+      if (Array.isArray(saved)) { stashes = saved.filter(s => s?.project && Array.isArray(s.assets)); pruneStashes(); }
+    } catch { stashes = []; }
+    renderStashes();
+  }
+  // Quick-start templates: a validated, minimal starting point for trying an idea.
+  // Sessions panel toggle: S key or the header button hides/shows the sidebar.
+  let panelOpen = true;
+  function setPanel(open) {
+    panelOpen = open;
+    document.body.classList.toggle("panel-closed", !open);
+    $("panel-toggle").setAttribute("aria-pressed", String(open));
+    $("panel-toggle").title = open ? "Hide the sessions panel (S)" : "Show the sessions panel (S)";
+  }
+  $("panel-toggle").onclick = () => setPanel(!panelOpen);
+
+  const TEMPLATES = {
+    blank: () => ({ project: C.blank(), message: "New blank session. Sidebar keeps your previous work; Undo brings it back until reload." }),
+    piano: () => {
+      const p = C.blank(); p.name = "Piano sketch";
+      const t = C.track("piano", 1); t.clips.push(C.region("piano", 0));
+      p.tracks.push(t);
+      return { project: p, message: "Piano sketch ready: click the grid to write notes." };
+    },
+    drums: () => {
+      const p = C.blank(); p.name = "Drum beat";
+      const t = C.track("drums", 1); t.clips.push(C.region("drums", 0));
+      p.tracks.push(t);
+      return { project: p, message: "Drum grid ready: click steps to build a beat." };
+    },
+    beat: () => {
+      const p = C.blank(); p.name = "Piano + Drums"; p.bpm = 90;
+      const d = C.track("drums", 1); d.clips.push(C.region("drums", 0));
+      const k = C.track("piano", 2); k.clips.push(C.region("piano", 0));
+      p.tracks.push(d, k);
+      return { project: p, message: "Piano + Drums at 90 BPM: write a part over the beat." };
+    },
+  };
+  async function startTemplate(kind, reason) {
+    const make = TEMPLATES[kind];
+    if (!make || busy) return;
+    await exclusive(async () => {
+      pause();
+      await stashCurrent(reason);
+      clearTimeout(saveTimer);
+      const { project: next, message } = make();
+      // Keep the previous arrangement one Undo away, exactly like New always did.
+      if (project.tracks.length) { undo.push(C.copy(project)); if (undo.length > 60) undo.shift(); }
+      redo = [];
+      // Undo stores project data; keep its immutable source buffers alive too.
+      project = C.validate(next); checkedTracks.clear();
+      selected = project.tracks[0]?.clips[0]?.id || null; noteId = "";
+      cursor = 0; page = 0; soundCache.clear(); dirty = false;
+      looping = false; $("loop").setAttribute("aria-pressed", "false");
+      render(); await saveDraft();
+      $("arrangement-scroll").scrollLeft = 0; drawPlayhead();
+      report(`${message} ${stashes.length ? "Previous session is one click away in the sidebar." : ""}`);
     });
   }
 
@@ -224,46 +397,119 @@
       const next = C.copy(project); next.tracks.push(...tracks); C.validate(next);
       pause(); remember(); project = next;
       incoming.forEach(a => assets.set(a.id, a));
-      selected = tracks[0].clips[0].id; page = 0; dirty = true;
+      checkedTracks.clear(); selected = tracks[0].clips[0].id; page = 0; dirty = true;
       queueSave(); render(); report(`Added ${tracks.length} audio track${tracks.length === 1 ? "" : "s"}. Drag a region to place it.`);
     });
   }
-  async function importMidi(file) {
-    if (!file) return;
+  async function importMidi(files) {
+    if (!files.length) return;
     await exclusive(async () => {
-      if (file.size > 2_000_000) throw new Error("Use a MIDI file under 2 MB.");
-      const parsed = C.parseMidi(await file.arrayBuffer()), next = C.copy(project);
-      const wasEmpty = !next.tracks.length;
-      if (wasEmpty) next.bpm = C.clamp(Math.round(parsed.bpm), 40, 240);
-      for (const group of parsed.groups) {
-        const t = C.track(group.kind, next.tracks.length + 1);
-        t.name = file.name.replace(/\.[^.]+$/, "").slice(0, 110) + (group.kind === "drums" ? " · drums" : " · piano");
-        // Split long files into readable 16-bar regions, splitting held notes at boundaries.
-        const end = Math.max(...group.notes.map(n => n.beat + n.duration));
-        for (let offset = 0; offset < end; offset += 64) {
-          const notes = group.notes.filter(n => n.beat < offset + 64 && n.beat + n.duration > offset)
-            .map(n => ({ ...n, id: C.uid(), beat: Math.max(n.beat, offset) - offset,
-              duration: Math.min(n.beat + n.duration, offset + 64) - Math.max(n.beat, offset) }));
-          if (!notes.length) continue;
-          const r = C.region(group.kind, offset + Math.round(cursor * 4) / 4);
-          r.length = Math.max(.25, Math.ceil(Math.min(64, end - offset) * 4) / 4);
-          r.notes = notes; r.name = file.name.slice(0, 120); t.clips.push(r);
+      report(`Reading ${files.length} MIDI file${files.length === 1 ? "" : "s"} locally…`);
+      let next = C.copy(project);
+      const firstTrack = next.tracks.length, wasEmpty = !firstTrack;
+      const start = Math.round(cursor * 4) / 4, warnings = new Set();
+      for (const file of files) {
+        try {
+          if (file.size > 2_000_000) throw new Error("Use a MIDI file under 2 MB.");
+          const parsed = C.parseMidi(await file.arrayBuffer());
+          next = C.appendMidi(next, parsed, file.name, start);
+          parsed.warnings.forEach(w => warnings.add(w));
+        } catch (error) {
+          throw new Error(`${file.name}: ${error.message} No MIDI files were added.`);
         }
-        next.tracks.push(t);
       }
-      C.validate(next); pause(); remember(); project = next; dirty = true;
-      selected = next.tracks[next.tracks.length - parsed.groups.length].clips[0]?.id;
+      pause(); remember(); project = next; dirty = true;
+      checkedTracks.clear(); selected = next.tracks[firstTrack].clips[0]?.id;
       page = 0; noteId = ""; soundCache.clear(); queueSave(); render();
-      report(`MIDI imported as editable notes. ${wasEmpty ? `Tempo: ${next.bpm} BPM.` : "Existing session tempo kept."} ${parsed.warnings.join(" ")}`);
+      report(`Added ${files.length} MIDI file${files.length === 1 ? "" : "s"} as ${next.tracks.length - firstTrack} editable track${next.tracks.length - firstTrack === 1 ? "" : "s"} at bar ${start / 4 + 1}. ${wasEmpty ? `Tempo: ${next.bpm} BPM (first file).` : "Original MIDI speed preserved; session tempo kept."} ${[...warnings].join(" ")}`);
     });
   }
   function addTrack(kind) {
     change(() => {
+      checkedTracks.clear();
       const t = C.track(kind, project.tracks.length + 1), c = C.region(kind, Math.floor(cursor / 4) * 4);
       t.clips.push(c); project.tracks.push(t); selected = c.id; page = 0; noteId = "";
     }, kind === "drums" ? "Click steps to build your beat. Duplicate the region to repeat it." : "Click the piano grid to write notes, or use the note controls below.");
   }
-  function selectClip(id) { selected = id; page = 0; noteId = ""; render(); }
+  function selectClip(id) { setEditorFocus(false); checkedTracks.clear(); selected = id; page = 0; noteId = ""; render(); }
+  function confirmEdit(title, description, label, action) {
+    const dialog = $("confirm-edit"), trigger = document.activeElement;
+    $("confirm-title").textContent = title;
+    $("confirm-description").textContent = description;
+    $("confirm-apply").textContent = label;
+    dialog.returnValue = "";
+    dialog.onclose = () => {
+      if (dialog.returnValue === "apply") action();
+      else if (trigger?.isConnected) trigger.focus({ preventScroll: true });
+    };
+    dialog.showModal();
+    $("confirm-cancel").focus();
+  }
+  function removeTracks(ids) {
+    const removing = new Set(ids.filter(id => project.tracks.some(t => t.id === id)));
+    if (!removing.size) return;
+    const apply = () => {
+      change(() => {
+        project.tracks = project.tracks.filter(t => !removing.has(t.id));
+        checkedTracks.clear();
+        if (!selectedPair()) { selected = null; noteId = ""; }
+      }, `Removed ${removing.size} track${removing.size === 1 ? "" : "s"}. Undo restores everything.`);
+      $("undo").focus({ preventScroll: true });
+    };
+    if (removing.size === 1) apply();
+    else confirmEdit(`Remove ${removing.size} tracks?`,
+      "Their regions and notes will leave this arrangement. Original files stay untouched. Undo restores the tracks until you reload.",
+      `Remove ${removing.size} tracks`, apply);
+  }
+  function duplicateRegion() {
+    const p = selectedPair(); if (!p) return;
+    change(() => { const c = C.duplicate(p.clip, p.t.kind, project.bpm); p.t.clips.push(c); selected = c.id; page = 0; noteId = ""; }, "Region duplicated. Drag the copy to place it.");
+  }
+  function removeRegion() {
+    const p = selectedPair(); if (!p) return;
+    change(() => { p.t.clips = p.t.clips.filter(c => c.id !== p.clip.id); selected = null; noteId = ""; }, "Region removed. Its track stays available. Undo restores the region.");
+    $("undo").focus({ preventScroll: true });
+  }
+  function removeNote() {
+    const p = selectedPair();
+    if (!p || p.t.kind !== "piano" || !p.clip.notes.some(n => n.id === noteId)) return;
+    change(() => { p.clip.notes = p.clip.notes.filter(n => n.id !== noteId); noteId = ""; },
+      "Note removed. The rest of the region is unchanged. Undo restores the note.");
+    $("piano-grid").focus({ preventScroll: true });
+  }
+  function fitSong() {
+    const scroll = $("arrangement-scroll");
+    const head = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--head"));
+    zoom = C.clamp((scroll.clientWidth - head - 20) / beatsShown(), .1, 72);
+    $("zoom").value = zoom; scroll.scrollLeft = 0; renderTracks(); drawPlayhead();
+  }
+  function setZoom(value, anchorX) {
+    const scroll = $("arrangement-scroll");
+    const head = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--head"));
+    const visible = Math.max(0, scroll.clientWidth - head);
+    const playheadX = currentBeat() * zoom - scroll.scrollLeft;
+    const anchor = anchorX === undefined ? C.clamp(playheadX, 0, visible) : C.clamp(anchorX, 0, visible);
+    const beat = (scroll.scrollLeft + anchor) / zoom;
+    zoom = C.clamp(value, .1, 72);
+    $("zoom").value = zoom;
+    renderTracks();
+    scroll.scrollLeft = beat * zoom - anchor;
+    drawPlayhead();
+  }
+  function renderSelection() {
+    checkedTracks = new Set([...checkedTracks].filter(id => project.tracks.some(t => t.id === id)));
+    const count = checkedTracks.size, pair = selectedPair();
+    $("select-all-tracks").checked = !!project.tracks.length && count === project.tracks.length;
+    $("select-all-tracks").indeterminate = count > 0 && count < project.tracks.length;
+    $("select-all-tracks").disabled = !project.tracks.length;
+    $("remove-selected").disabled = !count;
+    $("remove-selected").hidden = !count;
+    $("remove-selected").textContent = count ? `Remove ${count} track${count === 1 ? "" : "s"}` : "Remove selected tracks";
+    $("clear-selection").hidden = !count && !pair;
+    $("region-actions").hidden = !pair || !!count;
+    $("selection-label").textContent = count ? `${count} track${count === 1 ? "" : "s"} selected` :
+      pair ? `${pair.clip.name} · ${beatLabel(pair.clip.start)}` : "Select a region to edit, or check tracks to manage them.";
+  }
 
   function audioBuffer(ctx, t, clip) {
     if (t.kind === "audio") return assets.get(clip.assetId).buffer;
@@ -402,9 +648,13 @@
     }
   }
   function renderTracks() {
+    const scroll = $("arrangement-scroll"), scrollTop = scroll.scrollTop, scrollLeft = scroll.scrollLeft;
     const width = beatsShown() * zoom, root = $("tracks");
     $("arrangement").style.width = `calc(var(--head) + ${width}px)`;
     $("ruler").replaceChildren(); root.replaceChildren();
+    $("clear-loop").hidden = !project.loop;
+    $("zoom-out").disabled = zoom <= .1;
+    $("zoom-in").disabled = zoom >= 72;
     let loopDiv = document.querySelector(".loop-region");
     if (!loopDiv) { loopDiv = element("div", "loop-region"); $("arrangement").append(loopDiv); }
     if (project.loop) {
@@ -415,46 +665,87 @@
     $("loop").title = project.loop
       ? `Loop bars ${project.loop.start / 4 + 1}–${project.loop.end / 4} (double-click ruler to clear)`
       : "Loop the full arrangement";
-    for (let beat = 0; beat < beatsShown(); beat += 4) {
-      const b = button(String(beat / 4 + 1), () => seek(beat), `Seek to bar ${beat / 4 + 1}`);
-      b.className = "bar-marker"; b.style.left = `${beat * zoom}px`; b.style.width = `${4 * zoom}px`;
+    const rulerStep = Math.max(4, Math.ceil(48 / (zoom * 4)) * 4);
+    for (let beat = 0; beat < beatsShown(); beat += rulerStep) {
+      const b = button(String(beat / 4 + 1), e => {
+        if (e.detail === 0) seek(beat);
+      }, `Seek to bar ${beat / 4 + 1}`);
+      b.className = "bar-marker"; b.style.left = `${beat * zoom}px`; b.style.width = `${rulerStep * zoom}px`;
       $("ruler").append(b);
     }
     project.tracks.forEach((t, index) => {
-      const row = element("div", "track-row" + (t.clips.some(c => c.id === selected) ? " selected" : ""));
+      const row = element("div", "track-row" + ((checkedTracks.has(t.id) || t.clips.some(c => c.id === selected)) ? " selected" : ""));
+      row.classList.toggle("is-muted", t.mute);
       const head = element("div", "track-column track-head"), title = element("div", "track-title");
-      title.append(element("span", "track-number", String(index + 1).padStart(2, "0")));
-      const name = button(t.name, () => {
-        if (t.clips.length) selectClip(t.clips[0].id);
-        $("track-name").focus();
-      }, `Edit ${t.name}`);
-      name.className = "track-name"; title.append(name); head.append(title);
+      const check = element("input"); check.type = "checkbox"; check.checked = checkedTracks.has(t.id);
+      check.setAttribute("aria-label", `Select track ${index + 1}: ${t.name}`); check.dataset.focus = t.id + "select";
+      check.onchange = () => {
+        if (check.checked) checkedTracks.add(t.id); else checkedTracks.delete(t.id);
+        selected = null; noteId = ""; render();
+      };
+      title.append(check, element("span", "track-number", String(index + 1).padStart(2, "0")));
+      const name = element("input", "track-name"); name.value = t.name; name.maxLength = 200;
+      name.setAttribute("aria-label", `Rename track ${index + 1}`); name.title = t.name;
+      name.dataset.focus = t.id + "name";
+      name.onchange = () => change(() => { t.name = name.value.trim() || t.kind; }, "Track renamed.");
+      name.onkeydown = e => { if (e.key === "Enter") name.blur(); };
+      title.append(name); head.append(title);
       const controls = element("div", "track-controls");
-      for (const [key, text] of [["mute", "M"], ["solo", "S"]]) {
-        const b = button(text, () => change(() => { t[key] = !t[key]; }), `${key === "mute" ? "Mute" : "Solo"} ${t.name}`);
+      for (const [key, text] of [["mute", "Mute"], ["solo", "Solo"]]) {
+        const b = button(key === "mute" && t.mute ? "Muted" : text, () => change(() => { t[key] = !t[key]; }), `${key === "mute" ? "Mute" : "Solo"} ${t.name}`);
+        b.title = `${t[key] ? "Turn off" : "Turn on"} ${key} for ${t.name}`;
         b.setAttribute("aria-pressed", String(t[key])); b.dataset.focus = t.id + key; controls.append(b);
       }
       const volume = element("input"); volume.type = "range"; volume.min = 0; volume.max = 1.5; volume.step = .01;
       volume.value = t.gain; volume.setAttribute("aria-label", `${t.name} volume`); volume.dataset.focus = t.id + "gain";
       volume.onchange = () => change(() => { t.gain = +volume.value; }); controls.append(volume);
       if (t.kind !== "audio") {
-        const add = button("+", () => change(() => {
+        const add = button("+ Region", () => change(() => {
           const start = Math.max(0, ...t.clips.map(c => c.start + c.length));
-          const c = C.region(t.kind, start); t.clips.push(c); selected = c.id; page = 0; noteId = "";
+          const c = C.region(t.kind, start); t.clips.push(c); checkedTracks.clear(); selected = c.id; page = 0; noteId = "";
         }), `Add region to ${t.name}`);
+        add.dataset.focus = t.id + "add";
         controls.append(add);
       }
-      head.append(controls); row.append(head);
+      head.append(controls);
+      const actions = element("div", "track-actions");
+      const dup = button("Duplicate", () => change(() => {
+        const copy = C.duplicateTrack(t);
+        project.tracks.splice(project.tracks.findIndex(x => x.id === t.id) + 1, 0, copy);
+        checkedTracks.clear(); selected = copy.clips[0]?.id || null;
+        page = 0; noteId = "";
+      }, "Track duplicated with its regions. Undo restores the previous arrangement."), `Duplicate track ${index + 1}: ${t.name}`);
+      dup.disabled = project.tracks.length >= 32;
+      dup.dataset.focus = t.id + "duplicate";
+      const remove = button("Remove", () => removeTracks([t.id]), `Remove track ${index + 1}: ${t.name}`);
+      remove.dataset.focus = t.id + "remove";
+      remove.className = "danger";
+      actions.append(dup, remove);
+      const siblings = C.midiSiblings(project, t);
+      if (siblings.length > 1) {
+        const group = button("Select MIDI parts", () => {
+          checkedTracks = new Set(siblings); selected = null; noteId = ""; render();
+          $("remove-selected").focus({ preventScroll: true });
+          report(`Selected all ${siblings.length} parts of this MIDI import. Remove selected tracks deletes them together; Undo restores them.`);
+        }, `Select all ${siblings.length} parts of ${t.midiImport?.name || t.clips[0].name}`);
+        group.dataset.focus = t.id + "group";
+        actions.append(group);
+      }
+      head.append(actions); row.append(head);
       const lane = element("div", "lane"); lane.style.width = `${width}px`;
-      lane.style.backgroundImage = `repeating-linear-gradient(to right, #303036 0 1px, transparent 1px ${zoom * 4}px),repeating-linear-gradient(to right, #202024 0 1px, transparent 1px ${zoom}px)`;
+      const gridBeat = zoom >= 12 ? 1 : rulerStep;
+      lane.style.backgroundImage = `repeating-linear-gradient(to right, #303036 0 1px, transparent 1px ${Math.max(4, gridBeat) * zoom}px),repeating-linear-gradient(to right, #202024 0 1px, transparent 1px ${gridBeat * zoom}px)`;
+      lane.title = t.kind === "audio" ? "Drag a region to move it" : "Double-click empty space to add a region";
       lane.ondblclick = event => {
         if (event.target !== lane || t.kind === "audio") return;
         const start = Math.floor((event.clientX - lane.getBoundingClientRect().left) / (zoom * 4)) * 4;
-        change(() => { const c = C.region(t.kind, start); t.clips.push(c); selected = c.id; page = 0; });
+        change(() => { const c = C.region(t.kind, start); t.clips.push(c); checkedTracks.clear(); selected = c.id; page = 0; noteId = ""; });
       };
       for (const clip of t.clips) {
         const b = button("", () => { if (!b.dataset.dragged) selectClip(clip.id); }, `${clip.name}, ${t.name}, bar ${(clip.start / 4 + 1).toFixed(2)}`);
         b.className = `clip ${t.kind}${selected === clip.id ? " selected" : ""}`; b.dataset.focus = clip.id;
+        b.setAttribute("aria-pressed", String(selected === clip.id));
+        b.title = `${clip.name} · ${beatLabel(clip.start)}\nDrag to move · Alt: bypass snap`;
         b.style.left = `${clip.start * zoom}px`; b.style.width = `${Math.max(18, C.length(clip, t.kind, project.bpm) * zoom)}px`;
         b.append(element("span", "clip-label", clip.name));
         const canvas = element("canvas"); canvas.height = 38; canvas.setAttribute("aria-hidden", "true"); b.append(canvas);
@@ -462,27 +753,56 @@
           if (busy || e.button !== 0) return;
           const x = e.clientX, start = clip.start; let moved = false, position = start;
           b.dataset.dragged = ""; b.setPointerCapture(e.pointerId);
+          const finish = () => {
+            b.onpointermove = null; b.onpointerup = null; b.onpointercancel = null;
+            b.classList.remove("dragging"); $("move-position").hidden = true;
+            $("timeline-hint").hidden = false;
+          };
           b.onpointermove = move => {
             if (Math.abs(move.clientX - x) < 4 && !moved) return;
             moved = true;
-            position = C.clamp(Math.round((start + (move.clientX - x) / zoom) * 4) / 4, 0, 4096);
+            position = snapBeat(start + (move.clientX - x) / zoom, move.altKey);
             b.style.left = `${position * zoom}px`;
+            b.classList.add("dragging"); $("timeline-hint").hidden = true;
+            $("move-position").hidden = false;
+            $("move-position").textContent = `${clip.name} → ${beatLabel(position)}${move.altKey || !+$("snap").value ? " · Free move" : " · Snapped"}`;
           };
           b.onpointerup = () => {
-            b.onpointermove = null; b.onpointerup = null;
-            if (moved) { b.dataset.dragged = "yes"; change(() => { clip.start = position; selected = clip.id; }); }
+            finish();
+            if (moved && position !== start) { b.dataset.dragged = "yes"; change(() => { clip.start = position; checkedTracks.clear(); selected = clip.id; noteId = ""; }, `${clip.name} moved to ${beatLabel(position)}. Undo restores its position.`); }
           };
-          b.onpointercancel = () => { b.onpointermove = null; b.onpointerup = null; b.style.left = `${start * zoom}px`; };
+          b.onpointercancel = () => { finish(); b.style.left = `${start * zoom}px`; };
         };
         lane.append(b); requestAnimationFrame(() => { if (canvas.isConnected) miniature(canvas, t, clip); });
       }
       row.append(lane); root.append(row);
     });
     $("empty").hidden = project.tracks.length > 0;
+    $("import-hint").hidden = project.tracks.length > 0;
     $("track-count").textContent = `${project.tracks.length} track${project.tracks.length === 1 ? "" : "s"}`;
+    scroll.scrollTop = scrollTop; scroll.scrollLeft = scrollLeft;
+  }
+  let editorOpen = false, lastEditorClip = null;
+  function setEditorFocus(focused) {
+    document.body.classList.toggle("editor-focused", focused);
+    $("editor-focus").textContent = focused ? "Back to arrangement" : "Focus editor";
+    $("editor-focus").setAttribute("aria-pressed", String(focused));
+    document.querySelector(".main-column").scrollTop = 0;
+  }
+  function setEditor(open) {
+    if (!open) { setEditorFocus(false); }
+    editorOpen = open;
+    document.getElementById("editor").classList.toggle("collapsed", !open);
+    document.getElementById("editor-toggle").setAttribute("aria-expanded", String(open));
+    document.getElementById("editor-toggle").textContent = open ? "▾" : "▸";
+    if (!open) document.querySelector(".main-column").scrollTop = 0;
   }
   function renderEditor() {
     const pair = selectedPair();
+    $("editor-focus").hidden = !pair;
+    if (!pair) setEditorFocus(false);
+    if (pair && pair.clip.id !== lastEditorClip) setEditor(true);
+    lastEditorClip = pair?.clip.id || null;
     $("editor-content").hidden = !pair; $("editor-empty").hidden = !!pair;
     if (!pair) { $("editor-kind").textContent = "REGION EDITOR"; $("editor-title").textContent = "Select a region to make it yours"; return; }
     const { t, clip } = pair;
@@ -569,32 +889,93 @@
     $("seek").value = beat;
   }
   function render() {
+    const column = document.querySelector(".main-column"), columnTop = column.scrollTop;
+    const scroll = $("arrangement-scroll"), scrollTop = scroll.scrollTop, scrollLeft = scroll.scrollLeft;
     const focus = document.activeElement?.dataset.focus;
     $("session-name").value = project.name; $("tempo").value = project.bpm; $("master").value = project.master;
     $("undo").disabled = !undo.length; $("redo").disabled = !redo.length;
     $("seek").max = beatsShown(); $("duration").textContent = secondsLabel(C.endBeat(project) * 60 / project.bpm);
-    renderTracks(); renderEditor(); drawPlayhead();
+    renderSelection(); renderTracks(); renderEditor(); drawPlayhead();
     if (focus) [...document.querySelectorAll("[data-focus]")].find(e => e.dataset.focus === focus)?.focus({ preventScroll: true });
+    column.scrollTop = columnTop;
+    scroll.scrollTop = scrollTop; scroll.scrollLeft = scrollLeft;
   }
 
   $("add-audio").onclick = $("empty-audio").onclick = () => $("audio-file").click();
   $("audio-file").onchange = e => { void importAudio([...e.target.files]); e.target.value = ""; };
   $("add-piano").onclick = () => addTrack("piano");
   $("add-drums").onclick = () => addTrack("drums");
-  $("import-midi").onclick = () => $("midi-file").click();
-  $("midi-file").onchange = e => { void importMidi(e.target.files[0]); e.target.value = ""; };
-  $("save").onclick = saveSession; $("open").onclick = () => $("project-file").click();
+  $("import-midi").onclick = $("empty-midi").onclick = () => $("midi-file").click();
+  $("midi-file").onchange = e => { void importMidi([...e.target.files]); e.target.value = ""; };
+  $("side-new").onclick = () => {
+    const apply = () => { void startTemplate("blank", "Undo can bring this arrangement back until you reload."); };
+    if (!project.tracks.length && !dirty) apply();
+    else confirmEdit("Start a new session?",
+      "Your current arrangement is stashed in the sidebar first, so nothing is lost. Undo can bring this arrangement back until you reload.",
+      "Start new session", apply);
+  };
+  $("tpl-blank").onclick = () => {
+    if (!project.tracks.length && !dirty) void startTemplate("blank", "");
+    else confirmEdit("Start a blank session?",
+      "Your current arrangement is stashed in the sidebar first, so nothing is lost.",
+      "Start blank session", () => void startTemplate("blank", ""));
+  };
+  $("tpl-piano").onclick = () => {
+    if (!project.tracks.length && !dirty) void startTemplate("piano", "");
+    else confirmEdit("Start a piano sketch?",
+      "Your current arrangement is stashed in the sidebar first, so nothing is lost.",
+      "Start piano sketch", () => void startTemplate("piano", ""));
+  };
+  $("tpl-drums").onclick = () => {
+    if (!project.tracks.length && !dirty) void startTemplate("drums", "");
+    else confirmEdit("Start a drum beat?",
+      "Your current arrangement is stashed in the sidebar first, so nothing is lost.",
+      "Start drum beat", () => void startTemplate("drums", ""));
+  };
+  $("tpl-beat").onclick = () => {
+    if (!project.tracks.length && !dirty) void startTemplate("beat", "");
+    else confirmEdit("Start Piano + Drums?",
+      "Your current arrangement is stashed in the sidebar first, so nothing is lost.",
+      "Start piano and drums", () => void startTemplate("beat", ""));
+  };
+  $("fit-song").onclick = fitSong;
+  $("timeline-focus").onclick = () => {
+    const focused = document.body.classList.toggle("timeline-focused");
+    if (focused) setEditorFocus(false);
+    $("timeline-focus").textContent = focused ? "Exit timeline focus" : "Focus timeline";
+    $("timeline-focus").setAttribute("aria-pressed", String(focused));
+    drawPlayhead();
+  };
+  $("select-all-tracks").onchange = e => {
+    checkedTracks = new Set(e.target.checked ? project.tracks.map(t => t.id) : []);
+    selected = null; noteId = ""; render();
+  };
+  $("remove-selected").onclick = () => removeTracks([...checkedTracks]);
+  $("clear-selection").onclick = () => { checkedTracks.clear(); selected = null; noteId = ""; render(); };
+  $("quick-duplicate").onclick = duplicateRegion;
+  $("quick-remove").onclick = removeRegion;
+  $("edit-region").onclick = () => {
+    if (document.body.classList.contains("timeline-focused")) $("timeline-focus").click();
+    setEditor(true);
+    document.querySelector(".region-details").open = true;
+    document.querySelector(".editor").scrollIntoView({ block: "nearest" }); $("clip-name").focus({ preventScroll: true });
+  };
+  $("side-save").onclick = saveSession;
+  $("side-open").onclick = () => $("project-file").click();
   $("project-file").onchange = e => { void openSession(e.target.files[0]); e.target.value = ""; };
   $("export").onclick = exportWav;
   $("play").onclick = play; $("stop").onclick = () => pause(true); $("rewind").onclick = () => seek(0);
   $("loop").title = "Loop the full arrangement";
   $("loop").onclick = () => {
     const resume = playing; pause(); looping = !looping; $("loop").setAttribute("aria-pressed", String(looping));
-    report(looping ? "Loop on: the whole arrangement repeats." : "Loop off."); if (resume) void play();
+    report(looping ? (project.loop ? `Loop on: ${beatLabel(project.loop.start)} to ${beatLabel(project.loop.end)}.` : "Loop on: the whole arrangement repeats.") : "Loop off."); if (resume) void play();
   };
   $("undo").onclick = () => history(true); $("redo").onclick = () => history(false);
   $("seek").oninput = e => seek(+e.target.value);
-  $("zoom").oninput = e => { zoom = +e.target.value; renderTracks(); drawPlayhead(); };
+  $("zoom").oninput = e => setZoom(+e.target.value);
+  $("zoom-out").onclick = () => setZoom(zoom / 1.5);
+  $("zoom-in").onclick = () => setZoom(zoom * 1.5);
+  $("clear-loop").onclick = () => change(() => { project.loop = null; }, "Loop cleared. Loop now covers the whole arrangement.");
   // Ruler: click seeks (bar buttons), drag selects a loop region, double-click clears it.
   const ruler = $("ruler");
   let rulerDrag = null, suppressRulerClick = false;
@@ -629,6 +1010,7 @@
   ruler.addEventListener("pointercancel", () => { rulerDrag = null; renderTracks(); });
   ruler.addEventListener("click", e => {
     if (suppressRulerClick) { e.stopPropagation(); e.preventDefault(); suppressRulerClick = false; }
+    else if (e.detail !== 0) seek(snapBeat((e.clientX - ruler.getBoundingClientRect().left) / zoom, e.altKey));
   }, true);
   ruler.addEventListener("dblclick", () => {
     if (project.loop) change(() => { project.loop = null; }, "Loop cleared. Loop now covers the whole arrangement.");
@@ -636,8 +1018,8 @@
   $("arrangement-scroll").addEventListener("wheel", e => {
     if (!e.shiftKey) return;
     e.preventDefault();
-    zoom = C.clamp(zoom * (e.deltaY > 0 ? .9 : 1.1), 16, 72);
-    $("zoom").value = zoom; renderTracks(); drawPlayhead();
+    const head = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--head"));
+    setZoom(zoom * (e.deltaY > 0 ? .9 : 1.1), e.clientX - $("arrangement-scroll").getBoundingClientRect().left - head);
   }, { passive: false });
   $("session-name").onchange = e => change(() => { project.name = e.target.value.trim() || "Untitled session"; });
   $("tempo").onchange = e => change(() => { project.bpm = +e.target.value; }, "Tempo updated. Audio keeps its original duration; notes follow the tempo.");
@@ -658,21 +1040,16 @@
       p.clip.trimEnd = +v;
     }],
   ]) $(id).onchange = e => { const pair = selectedPair(); if (pair) change(() => fn(pair, e.target.value)); };
-  $("duplicate").onclick = () => {
-    const p = selectedPair(); if (!p) return;
-    change(() => { const c = C.duplicate(p.clip, p.t.kind, project.bpm); p.t.clips.push(c); selected = c.id; page = 0; });
-  };
-  $("remove-clip").onclick = () => {
-    const p = selectedPair(); if (!p) return;
-    change(() => { p.t.clips = p.t.clips.filter(c => c.id !== p.clip.id); selected = null; }, "Region removed from the arrangement. Undo restores it; the source audio is untouched.");
-  };
-  $("remove-track").onclick = () => {
-    const p = selectedPair(); if (!p) return;
-    change(() => { project.tracks = project.tracks.filter(t => t.id !== p.t.id); selected = null; }, "Track removed from the arrangement. Undo restores it.");
-  };
+  $("duplicate").onclick = duplicateRegion;
+  $("remove-clip").onclick = removeRegion;
+  $("remove-track").onclick = () => { const p = selectedPair(); if (p) removeTracks([p.t.id]); };
   $("page-prev").onclick = () => { page--; renderEditor(); };
   $("page-next").onclick = () => { page++; renderEditor(); };
   $("octave").onchange = () => renderEditor();
+  $("editor-toggle").onclick = () => setEditor(!editorOpen);
+  $("editor-focus").onclick = () => { setEditor(true); setEditorFocus(!document.body.classList.contains("editor-focused")); };
+  $("octave").replaceChildren(...[0, 12, 24, 36, 48, 60, 72, 84, 96, 103].map(base =>
+    new Option(`${C.noteName(base)}–${C.noteName(base + 24)}`, base, base === 48, base === 48)));
   for (let pitch = 0; pitch < 128; pitch++) $("note-pitch").add(new Option(C.noteName(pitch), pitch));
   $("note-pitch").value = 60;
   $("note-select").onchange = e => { noteId = e.target.value; renderEditor(); };
@@ -686,12 +1063,10 @@
       noteId = n.id;
     });
   };
-  $("remove-note").onclick = () => {
-    const p = selectedPair(); if (!p || !noteId) return;
-    change(() => { p.clip.notes = p.clip.notes.filter(n => n.id !== noteId); noteId = ""; });
-  };
+  $("remove-note").onclick = removeNote;
   $("piano-grid").onclick = e => {
     const p = selectedPair(); if (!p) return;
+    $("piano-grid").focus({ preventScroll: true });
     const rect = e.target.getBoundingClientRect();
     const x = (e.clientX - rect.left) / rect.width * e.target.width, y = (e.clientY - rect.top) / rect.height * e.target.height;
     const pitch = +$("octave").value + 24 - Math.floor(y / (e.target.height / 25));
@@ -712,14 +1087,62 @@
     });
   };
   document.addEventListener("keydown", e => {
-    if (busy || e.target.closest("input,select,textarea,[contenteditable=true]")) return;
+    if (busy || $("confirm-edit").open || e.target.closest('input:not([type="checkbox"]),select,textarea,[contenteditable]:not([contenteditable="false"])')) return;
+    if (e.key === "Escape") {
+      if (noteId && e.target.closest("#piano-editor")) { noteId = ""; renderEditor(); return; }
+      checkedTracks.clear(); selected = null; noteId = ""; render(); $("select-all-tracks").focus({ preventScroll: true }); return;
+    }
+    if (e.key === "Delete" || e.key === "Backspace") {
+      if (e.repeat) { e.preventDefault(); return; }
+      if (e.target.closest("#note-editor")) { e.preventDefault(); removeNote(); return; }
+      if (checkedTracks.size) { e.preventDefault(); removeTracks([...checkedTracks]); }
+      else if (selectedPair()) { e.preventDefault(); removeRegion(); }
+      return;
+    }
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") { e.preventDefault(); history(!e.shiftKey); }
-    else if (e.code === "Space" && e.target.tagName !== "BUTTON") { e.preventDefault(); void play(); }
+    else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "d" && selectedPair()) { e.preventDefault(); duplicateRegion(); }
+    else if (e.code === "Space" && !e.target.closest("button,input")) { e.preventDefault(); void play(); }
+    else if (e.key.toLowerCase() === "s" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.target.closest("button,input")) {
+      e.preventDefault(); setPanel(!panelOpen);
+    }
+    else if (e.key.toLowerCase() === "e" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      e.preventDefault(); setEditor(!editorOpen);
+    }
   });
-  $("arrangement-scroll").ondragover = e => { e.preventDefault(); };
-  $("arrangement-scroll").ondrop = e => {
-    e.preventDefault(); if (!busy) void importAudio([...e.dataTransfer.files]);
-  };
+  const dropZone = document.querySelector(".workspace");
+  const isMidi = file => /\.midi?$/i.test(file.name) || /^(audio\/(x-)?midi|application\/x-midi)$/i.test(file.type);
+  const isAudio = file => file.type.startsWith("audio/") || /\.(wav|mp3|m4a|ogg|flac|aiff?|aac|webm)$/i.test(file.name);
+  let dragDepth = 0;
+  const clearDrop = () => { dragDepth = 0; dropZone.classList.remove("file-drag"); };
+  dropZone.addEventListener("dragenter", e => {
+    if (!busy && [...e.dataTransfer.types].includes("Files")) {
+      e.preventDefault(); dragDepth++; dropZone.classList.add("file-drag");
+    }
+  });
+  dropZone.addEventListener("dragleave", () => { if (--dragDepth <= 0) clearDrop(); });
+  dropZone.addEventListener("dragover", e => {
+    if ([...e.dataTransfer.types].includes("Files")) {
+      e.preventDefault(); e.dataTransfer.dropEffect = busy ? "none" : "copy";
+    }
+  });
+  dropZone.addEventListener("drop", e => {
+    e.preventDefault(); clearDrop(); if (busy) return;
+    const files = [...e.dataTransfer.files];
+    if (!files.length) return;
+    if (files.every(isMidi)) void importMidi(files);
+    else if (files.some(isMidi)) report("Drop MIDI files and audio files separately. Nothing was added.", true);
+    else if (files.every(isAudio)) void importAudio(files);
+    else report("Drop .mid / .midi or audio files here. Use Open session for .simpledaw files.", true);
+  });
+  // Prevent the browser navigating away if a file misses the arrangement.
+  window.addEventListener("dragover", e => {
+    if ([...e.dataTransfer.types].includes("Files")) e.preventDefault();
+  });
+  window.addEventListener("drop", e => {
+    if ([...e.dataTransfer.types].includes("Files")) e.preventDefault();
+    clearDrop();
+  });
+  window.addEventListener("dragend", clearDrop);
   window.addEventListener("beforeunload", e => { if (dirty) { e.preventDefault(); e.returnValue = ""; } });
   window.addEventListener("resize", () => { renderTracks(); renderEditor(); });
   const meterData = new Float32Array(1024);
@@ -745,15 +1168,16 @@
     if (cmd.op === "play") { void play(); return; }
     if (cmd.op === "stop") { pause(true); return; }
     if (cmd.op === "zoom") {
-      zoom = C.clamp(+a.px || 32, 16, 72); $("zoom").value = zoom; renderTracks(); drawPlayhead(); return;
+      zoom = C.clamp(+a.px || 32, .1, 72); $("zoom").value = zoom; renderTracks(); drawPlayhead(); return;
     }
     change(() => { project = C.applyCommand(project, cmd); }, `Agent command applied: ${cmd.op}.`);
   }
   async function pollCommands() {
-    if (polling) return;
+    if (polling || busy) return;
     polling = true;
     try {
       const r = await fetch(`/api/commands?since=${lastSeq ?? 0}`);
+      if (busy) return;
       if (r.ok) {
         const d = await r.json();
         const fresh = lastSeq !== null;
@@ -763,12 +1187,13 @@
         }
       }
     } catch { /* server offline: commands stay disabled, editing still works */ }
-    polling = false;
+    finally { polling = false; }
   }
   setInterval(pollCommands, 800);
   void exclusive(async () => {
     try {
       await openDB();
+      await loadStashes();
       const saved = await new Promise((resolve, reject) => {
         const req = db.transaction("drafts").objectStore("drafts").get("current");
         req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error);

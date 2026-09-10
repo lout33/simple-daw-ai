@@ -24,9 +24,27 @@ editors remain at `/editor.html` (audio timeline) and `/midi_editor.html`
 - **Add Audio** imports local files as tracks with non-destructive trim;
   **Add Piano** and **Add Drums** create editable regions with built-in
   synth voices. **Import MIDI** turns type 0/1 `.mid` files into editable
-  note regions.
+  note regions. Select several `.mid` / `.midi` files at once, or drop them
+  anywhere in the arrangement. Files add new tracks at the playhead; existing
+  tracks stay intact. Undo removes the whole import. An empty session takes
+  the first file’s tempo; otherwise the current tempo stays. Source tempo and
+  tempo changes are converted into note timing, so imports keep their original
+  playback speed in either case. Drop audio and
+  MIDI in separate batches.
+- **Manage tracks on their rows:** click a name to rename, Duplicate to copy,
+  or Remove to remove it. Check several tracks and use **Remove selected tracks**
+  to remove them together after confirmation. **Select MIDI parts** selects a
+  whole imported file. Single-track removal is immediate and undoable.
+- **New session** asks before replacing your arrangement; Undo restores it until reload.
+  Save session first for a lasting backup. **Fit song** shows the whole timeline.
+- **Region actions** appear above the timeline when you select a region. Delete
+  removes the selection, Cmd/Ctrl+D duplicates a region, and Escape clears it.
+  In the piano editor, Delete removes only the selected note, never the region.
+  Undo/redo restores edits. These shortcuts do not interfere with typing.
 - One selected region is edited in the bottom panel: waveform + trim for
   audio, piano roll for notes, 16-step grid for drums.
+  **Focus editor** gives it more room. Secondary controls live in **Region
+  details**; keyboard hints are available under **Keyboard shortcuts**.
 - Everything plays together on one clock. Piano and drums use deterministic
   synth voices, so live playback and WAV export come from the same engine.
 - **Save session** downloads a portable `.simpledaw` file with all audio,
@@ -34,7 +52,17 @@ editors remain at `/editor.html` (audio timeline) and `/midi_editor.html`
 - **Export WAV** renders the full arrangement to stereo 44.1 kHz WAV and
   refuses silent or clipped output instead of auto-normalizing.
 - Drag across the ruler to select a loop region; Loop repeats it.
-  Double-click the ruler to clear. Shift+scroll zooms the timeline.
+  **Clear loop** removes the range (Undo restores it); double-clicking the
+  ruler also clears it. Click the ruler to seek to the clicked grid position.
+- **Timeline Snap** chooses Bar, Beat, 1/16 note, or Off when moving regions
+  and seeking. Hold Alt while dragging to move freely. A live bar/beat readout
+  shows where the region will land; each move is undoable.
+- Timeline **− / +**, the zoom slider, and **Fit song** control the view.
+  Zoom keeps a visible playhead in place; Shift+scroll zooms around the pointer.
+- **Focus timeline** hides the sessions panel and region editor to give the
+  arrangement the workspace. Exit focus or use **Edit region** to return.
+  Track controls preserve horizontal and vertical scroll positions. A collapsed
+  editor stays closed during mix changes; selecting a different region opens it.
 - **Agent API**: the page mirrors its session to the local server and applies
   queued JSON commands live, so an agent can change anything by writing JSON.
   See [docs/AGENT-API.md](docs/AGENT-API.md).

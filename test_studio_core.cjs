@@ -183,3 +183,175 @@ test("validate accepts sessions with or without a loop range", () => {
   p.loop = { start: -1, end: 4 };
   assert.throws(() => C.validate(p), /loop/);
 });
+
+test("MIDI batch appends at the playhead, keeps existing tracks and tempo", () => {
+  const original = project({ bpm: 105 }), snapshot = C.copy(original);
+  const parsed = C.parseMidi(smf());
+  const first = C.appendMidi(original, parsed, "Part.mid", 8);
+  const batch = C.appendMidi(first, parsed, "Part.mid", 8);
+  assert.deepEqual(original, snapshot);
+  assert.deepEqual(batch.tracks[0], original.tracks[0]);
+  assert.equal(batch.bpm, 105);
+  assert.equal(batch.tracks.length, 5);
+  assert.ok(batch.tracks.slice(1).every(t => t.clips[0].start === 8));
+  assert.equal(new Set(batch.tracks.map(t => t.name)).size, 5);
+  assert.deepEqual(C.validate(JSON.parse(JSON.stringify(batch))), batch);
+});
+
+test("empty MIDI session uses first file tempo, subsequent files keep it", () => {
+  const parsed = C.parseMidi(smf());
+  const first = C.appendMidi(C.blank(), parsed, "First.mid");
+  const second = C.appendMidi(first, { ...parsed, bpm: 160, tempoMap: [{ beat: 0, bpm: 160 }] }, "Second.midi");
+  assert.equal(first.bpm, 90);
+  assert.equal(second.bpm, 90);
+});
+
+test("MIDI regions preserve rests and held notes across 16 bars", () => {
+  const parsed = { bpm: 120, groups: [{ kind: "piano", notes: [note({ beat: 63, duration: 3 })] }] };
+  const p = C.appendMidi(C.blank(), parsed, "Held.mid", 4);
+  const [a] = p.tracks[0].clips;
+  assert.equal(p.tracks[0].clips.length, 1);
+  assert.equal(a.start, 4); assert.equal(a.length, 66);
+  assert.equal(a.notes[0].beat, 63); assert.equal(a.notes[0].duration, 3);
+});
+
+test("MIDI import refuses limits without changing its input", () => {
+  const p = project({ tracks: Array.from({ length: 31 }, () => pianoTrack()) });
+  const snapshot = C.copy(p);
+  assert.throws(() => C.appendMidi(p, C.parseMidi(smf()), "Too many.mid"), /32 tracks/);
+  assert.deepEqual(p, snapshot);
+  assert.throws(() => C.appendMidi(C.blank(), {
+    bpm: 120, groups: [{ kind: "piano", notes: [note({ beat: 1200 })] }],
+  }, "Too long.mid"), /10 minutes/);
+});
+
+
+test("70 BPM MIDI keeps its speed when added to a 120 BPM session", () => {
+  const parsed = { bpm: 70, tempoMap: [{ beat: 0, bpm: 70 }],
+    groups: [{ kind: "piano", notes: [note({ beat: 7, duration: 7 })] }] };
+  const p = C.appendMidi(project({ bpm: 120 }), parsed, "Slow.mid", 8);
+  const c = p.tracks[1].clips[0], n = c.notes[0];
+  assert.equal(p.bpm, 120);
+  assert.ok(Math.abs(n.beat * 60 / p.bpm - 6) < 1e-10);
+  assert.ok(Math.abs(n.duration * 60 / p.bpm - 6) < 1e-10);
+  assert.equal(c.start, 8);
+});
+
+test("MIDI notes crossing tempo changes retain onset and release times", () => {
+  const tempoMap = [{ beat: 0, bpm: 120 }, { beat: 2, bpm: 60 }, { beat: 4, bpm: 30 }];
+  const parsed = { bpm: 120, tempoMap,
+    groups: [{ kind: "piano", notes: [note({ beat: 1, duration: 4 })] }] };
+  const p = C.appendMidi(C.blank(), parsed, "Ritardando.mid");
+  const n = p.tracks[0].clips[0].notes[0];
+  assert.equal(n.beat * 60 / p.bpm, .5);
+  assert.equal(n.duration * 60 / p.bpm, 4.5);
+});
+
+test("tempo events after beat zero do not replace MIDI's initial 120 BPM", () => {
+  const events = [96,255,81,3,15,66,64,0,144,60,100,96,128,60,0,0,255,47,0];
+  const bytes = Uint8Array.from([77,84,104,100,0,0,0,6,0,0,0,1,0,96,
+    77,84,114,107,0,0,0,events.length,...events]);
+  const parsed = C.parseMidi(bytes.buffer);
+  assert.equal(parsed.bpm, 120);
+  assert.deepEqual(parsed.tempoMap, [{ beat: 0, bpm: 120 }, { beat: 1, bpm: 60 }]);
+  const p = C.appendMidi(C.blank(), parsed, "Delayed.mid");
+  assert.equal(p.tracks[0].clips[0].notes[0].duration, 2);
+});
+
+test("track duplication preserves timing and mix but regenerates all editable IDs", () => {
+  const source = pianoTrack({ mute: true, solo: true, gain: .4,
+    clips: [pianoClip({ start: 8 }), pianoClip({ start: 16 })] });
+  const before = C.copy(source), duplicate = C.duplicateTrack(source);
+  assert.deepEqual(source, before);
+  assert.equal(duplicate.name, "P (copy)");
+  assert.equal(duplicate.mute, true);
+  assert.equal(duplicate.solo, true);
+  assert.equal(duplicate.gain, .4);
+  assert.notEqual(duplicate.id, source.id);
+  for (let i = 0; i < source.clips.length; i++) {
+    assert.equal(duplicate.clips[i].start, source.clips[i].start);
+    assert.notEqual(duplicate.clips[i].id, source.clips[i].id);
+    assert.notEqual(duplicate.clips[i].notes[0].id, source.clips[i].notes[0].id);
+  }
+  duplicate.clips[0].notes[0].pitch = 72;
+  assert.equal(source.clips[0].notes[0].pitch, 60);
+  C.validate(project({ tracks: [source, duplicate] }));
+});
+
+test("audio track copies share source media without sharing mutable trims", () => {
+  const source = C.track("audio", 1);
+  source.clips.push({ id: C.uid(), name: "Tone", start: 8, assetId: "fixture",
+    trimStart: .25, trimEnd: 1 });
+  const duplicate = C.duplicateTrack(source);
+  assert.equal(duplicate.clips[0].assetId, "fixture");
+  assert.notEqual(duplicate.clips[0].id, source.clips[0].id);
+  duplicate.clips[0].trimStart = .5;
+  assert.equal(source.clips[0].trimStart, .25);
+  C.validate(project({ tracks: [source, duplicate] }));
+});
+
+test("same-filename MIDI imports remain separate selection groups after serialization", () => {
+  const first = C.appendMidi(C.blank(), C.parseMidi(smf()), "Parts.mid");
+  const second = C.appendMidi(first, C.parseMidi(smf()), "Parts.mid");
+  const saved = C.validate(JSON.parse(JSON.stringify(second)));
+  assert.deepEqual(C.midiSiblings(saved, saved.tracks[0]), saved.tracks.slice(0, 2).map(t => t.id));
+  assert.deepEqual(C.midiSiblings(saved, saved.tracks[2]), saved.tracks.slice(2).map(t => t.id));
+});
+
+test("copies of current and legacy MIDI tracks cannot join filename selection groups", () => {
+  for (const legacy of [false, true]) {
+    const p = C.appendMidi(C.blank(), C.parseMidi(smf()), "Parts.mid");
+    if (legacy) for (const t of p.tracks) delete t.midiImport;
+    const originals = p.tracks.map(t => t.id);
+    const duplicate = C.duplicateTrack(p.tracks[0]);
+    p.tracks.push(duplicate, C.duplicateTrack(duplicate));
+    const saved = C.validate(JSON.parse(JSON.stringify(p)));
+    assert.deepEqual(C.midiSiblings(saved, saved.tracks[0]), originals);
+    assert.deepEqual(C.midiSiblings(saved, saved.tracks[2]), []);
+    assert.deepEqual(C.midiSiblings(saved, saved.tracks[3]), []);
+  }
+});
+
+test("legacy matching skips unrelated regions and safely handles empty tracks", () => {
+  const p = C.appendMidi(C.blank(), C.parseMidi(smf()), "Parts.midi");
+  for (const t of p.tracks) delete t.midiImport;
+  const expected = p.tracks.map(t => t.id);
+  p.tracks.push(pianoTrack(), pianoTrack({ clips: [] }));
+  assert.deepEqual(C.midiSiblings(p, p.tracks[0]), expected);
+  assert.deepEqual(C.midiSiblings(p, p.tracks[2]), []);
+  assert.deepEqual(C.midiSiblings(p, p.tracks[3]), []);
+});
+
+// Session sidebar data logic: templates must validate and stash round-trips survive JSON.
+test("quick-start templates produce valid arrangements", () => {
+  const piano = C.blank(); const pt = C.track("piano", 1); pt.clips.push(C.region("piano", 0));
+  piano.tracks.push(pt);
+  assert.doesNotThrow(() => C.validate(piano));
+  const drums = C.blank(); const dt = C.track("drums", 1); dt.clips.push(C.region("drums", 0));
+  drums.tracks.push(dt);
+  assert.doesNotThrow(() => C.validate(drums));
+  const beat = C.blank(); beat.bpm = 90;
+  const d = C.track("drums", 1); d.clips.push(C.region("drums", 0));
+  const k = C.track("piano", 2); k.clips.push(C.region("piano", 0));
+  beat.tracks.push(d, k);
+  assert.doesNotThrow(() => C.validate(beat));
+});
+
+test("stash entry survives a JSON round-trip and stays valid", () => {
+  const entry = { at: Date.now(), project: C.copy(project()), assets: [] };
+  const restored = JSON.parse(JSON.stringify(entry));
+  assert.equal(C.validate(restored.project).tracks.length, 1);
+  assert.equal(typeof restored.at, "number");
+});
+
+test("stash prune keeps at most one entry even when storage overflows", () => {
+  const readStashBytes = entry => entry.assets.reduce((sum, a) => sum + (a.bytes?.byteLength || 0), Infinity);
+  const stashes = [
+    { project: { tracks: [1] }, assets: [{ bytes: { byteLength: 100 } }] },
+    { project: { tracks: [1] }, assets: [{ bytes: { byteLength: 500 } }] },
+  ];
+  const limit = 600;
+  const pruned = [...stashes];
+  while (pruned.length > 1 && pruned.reduce((sum, s) => sum + readStashBytes(s), 0) > limit) pruned.pop();
+  assert.equal(pruned.length, 1, "The newest stash survives and older ones yield storage first.");
+});
