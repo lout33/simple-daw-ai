@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="es">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Simple DAW · Audio</title>
+<link rel="stylesheet" href="workspace.css">
+<script defer src="studio-core.js"></script>
+<script defer src="workspace.js"></script>
+<script defer src="workspace-files.js"></script>
+<header>
+  <div class="brand"><svg viewBox="0 0 32 32"><path d="M3 14v4m6-10v16M15 3v26m6-19v12m6-9v6"/></svg><button id="projectMenu" popovertarget="menu" title="Archivo"><span id="projectName">Sin título</span>⌄</button></div>
+  <div popover id="menu">
+    <button id="newProject">Nuevo proyecto</button>
+    <button id="openProject">Abrir carpeta de proyecto…</button>
+    <button id="rename">Cambiar nombre…</button>
+    <button id="saveAs">Guardar como…</button>
+    <hr>
+    <button id="importAudio">Importar audio…</button>
+    <button id="exportMix">Exportar mezcla WAV</button>
+    <button id="exportRange">Exportar tramo WAV</button>
+  </div>
+  <div class="history"><button id="undo" title="Deshacer (⌘Z)" disabled>↶</button><button id="redo" title="Rehacer (⇧⌘Z)" disabled>↷</button></div>
+  <div class="transport">
+    <button id="home" title="Volver al inicio (Inicio)" disabled><svg viewBox="0 0 24 24"><path d="M5 5v14"/><path fill="currentColor" d="M19 5 9 12l10 7Z"/></svg></button>
+    <button id="play" title="Reproducir (Espacio)" disabled><svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M7 4 20 12 7 20Z"/><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg></button>
+    <button id="cycle" title="Bucle (C) · Arrastra en la regla para marcar un tramo" aria-pressed="false" disabled><svg viewBox="0 0 24 24"><path d="M3 12V9q0-3 3-3h14l-3-3m3 3-3 3M21 12v3q0 3-3 3H4l3 3m-3-3 3-3"/></svg></button>
+    <output id="clock">00:00.000</output>
+  </div>
+  <div class="fileButtons">
+  <button id="save" title="Guardar proyecto (⌘S)">Guardar</button>
+  <button id="export" title="Exportar mezcla WAV">Exportar</button>
+  <button class="primary" id="add"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Importar audio</button></div>
+  <input id="files" hidden type="file" multiple accept="audio/*,.wav,.mp3,.m4a,.flac,.aiff">
+</header>
+<main>
+  <div id="sheet">
+    <div id="scale"><div class="side" id="count"><span id="total">Pistas</span><button id="newTrack" title="Crear pista vacía">＋ Pista</button></div><div id="ticks" title="Clic para posicionar · Arrastra para repetir"><div id="marks"></div><div id="range" hidden><i data-edge="start"></i><i data-edge="end"></i></div></div></div>
+    <div id="rows"></div>
+    <div id="head" hidden></div>
+  </div>
+  <button id="empty">
+    <svg id="wave" viewBox="0 0 280 90" aria-hidden="true"></svg>
+    <strong>Arrastra tus audios aquí</strong>
+    <span>o haz clic para elegir archivos</span>
+  </button>
+</main>
+<footer>
+  <span id="info">Sin guardar · Sesión temporal</span>
+  <div id="actions" hidden><button id="cut">Dividir · S</button><button id="copy">Duplicar · ⌘D</button><button id="remove">Quitar · ⌫</button></div>
+  <div id="zoom"><button id="minus" title="Alejar">−</button><input type="range" id="level" aria-label="Zoom" min="0" max="100" value="0"><button id="plus" title="Acercar">+</button><button id="fit" title="Ver todo"><svg viewBox="0 0 24 24"><path d="M3 5v14M21 5v14M6 12h12m-9-3-3 3 3 3m6-6 3 3-3 3"/></svg></button></div>
+</footer>
+<div role="status" id="notice" hidden></div>
+</html>

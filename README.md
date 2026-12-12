@@ -7,6 +7,27 @@ The goal is a workspace where a human and an AI can arrange, listen, edit,
 and save readable project data. Extracted from
 [music-edit](../music-edit/README.md), originally hackdaw.
 
+## Audio workspace
+
+Open [workspace.html](workspace.html) directly in desktop Chrome or BrowserOS.
+Drop audio onto the timeline or an empty track. Drag clips across tracks,
+drag edges to trim, click to seek, and drag the ruler to cycle a range.
+Space plays or pauses. C toggles the cycle. S splits a selected clip.
+Cmd/Ctrl+D duplicates it. Backspace removes it. Cmd/Ctrl+Z undoes edits.
+
+The title menu creates, renames and opens projects. Use Cmd/Ctrl+S to pick a
+dedicated project folder and grant write access. The first save copies used
+media to `assets/` and writes `project.json`. Subsequent edits autosave after
+a short pause. Wait for the saved indicator before closing. Reopen by selecting
+the folder. Save As targets another folder. Source audio and unused copies stay
+on disk. Keep project folders outside the software repository.
+
+Export downloads stereo 44.1 kHz, 16-bit WAV through the last audible clip.
+The title menu also exports the marked range. Both respect mute, solo, trims
+and gain. Silent or overloaded mixes are rejected. Limits are 32 tracks and
+10 minutes. The workspace uses its own audio-only format, separate from
+the original studio's SQLite sessions. See [browser test](test_workspace_browser.js).
+
 ## Run locally
 
 Python 3.10+ and a modern browser:

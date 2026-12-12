@@ -13,6 +13,15 @@
     { name: "Kick", midi: 36 }, { name: "Snare", midi: 38 },
     { name: "Closed hat", midi: 42 }, { name: "Clap", midi: 39 },
   ];
+  const PALETTE = ["#f97316", "#38bdf8", "#a78bfa", "#f472b6", "#facc15", "#4ade80", "#f87171", "#2dd4bf"];
+  const COLOR = /^#[0-9a-f]{6}$/i;
+  // One color per source file: the first palette entry no track uses yet,
+  // then the least used once every entry is taken.
+  function nextColor(tracks) {
+    const used = new Map(PALETTE.map(c => [c, 0]));
+    for (const t of tracks) if (used.has(t.color?.toLowerCase())) used.set(t.color.toLowerCase(), used.get(t.color.toLowerCase()) + 1);
+    return PALETTE.reduce((best, c) => used.get(c) < used.get(best) ? c : best);
+  }
   function blank() {
     return { kind: "simple-daw", version: 1, name: "Untitled session", bpm: 120,
       master: 0.8, loop: null, tracks: [] };
@@ -35,6 +44,18 @@
   function audible(project, t) {
     return !t.mute && (!project.tracks.some(x => x.solo) || t.solo);
   }
+  // Tracks that actually contribute sound: heard under mute/solo, above zero
+  // gain, and holding audio or at least one note/hit.
+  function activeTracks(project) {
+    return project.tracks.filter(t => audible(project, t) && t.gain > 0 &&
+      t.clips.some(c => t.kind === "audio" || c.notes.length));
+  }
+  // End of the last active sound, so a muted long track does not pad exports with silence.
+  function activeEndBeat(project) {
+    return Math.max(0, ...activeTracks(project).flatMap(t =>
+      t.clips.filter(c => t.kind === "audio" || c.notes.length)
+        .map(c => c.start + length(c, t.kind, project.bpm))));
+  }
   function validate(raw) {
     const fail = msg => { throw new Error(`Invalid project: ${msg}`); };
     const number = (n, lo, hi) => typeof n === "number" && Number.isFinite(n) && n >= lo && n <= hi;
@@ -55,7 +76,9 @@
       id(t.id);
       if (!["audio", "piano", "drums"].includes(t.kind) || !text(t.name) ||
           !number(t.gain, 0, 1.5) || typeof t.mute !== "boolean" || typeof t.solo !== "boolean" ||
-          !Array.isArray(t.clips) || t.clips.length > 128) fail("track settings");
+          !Array.isArray(t.clips)) fail("track settings");
+      if (t.color !== undefined && t.color !== null && !(typeof t.color === "string" && COLOR.test(t.color))) fail("track color");
+      if (t.clips.length > 128) fail("a track holds up to 128 regions");
       for (const c of t.clips) {
         id(c.id);
         if (!text(c.name) || !number(c.start, 0, 4096)) fail("region position");
@@ -322,7 +345,7 @@
     if (!next.tracks.length) next.bpm = clamp(Math.round(parsed.bpm), 40, 240);
     if (next.tracks.length + parsed.groups.length > 32)
       throw new Error("The studio supports up to 32 tracks. Import fewer MIDI parts.");
-    const importId = uid();
+    const importId = uid(), color = nextColor(next.tracks);
     const tempoMap = parsed.tempoMap || [{ beat: 0, bpm: parsed.bpm }];
     for (const source of parsed.groups) {
       const group = { ...source, notes: source.notes.map(n => {
@@ -332,6 +355,7 @@
       }) };
       const t = track(group.kind, next.tracks.length + 1);
       t.midiImport = { id: importId, name: filename.slice(0, 200) };
+      t.color = color;
       t.name = filename.replace(/\.[^.]+$/, "").slice(0, 100) +
         ` · ${group.kind} ${next.tracks.length + 1}`;
       const end = group.notes.reduce((end, n) => Math.max(end, n.beat + n.duration), 0);
@@ -376,7 +400,8 @@
     t.name = `${source.name} · melody`.slice(0, 200);
     t.melodyExtraction = { sourceClipId: source.id, assetId: source.assetId,
       trimStart: source.trimStart, trimEnd: source.trimEnd, sourceStart: source.start,
-      model: "@spotify/basic-pitch@1.0.1", onsetThreshold: .25, frameThreshold: .25, minNoteFrames: 5 };
+      model: "@spotify/basic-pitch@1.0.1", onsetThreshold: .5, frameThreshold: .3, minNoteFrames: 11,
+      inferOnsets: true, maxFreq: 3000, minFreq: 0 };
     const total = seconds * scale;
     for (let offset = 0; offset < total; offset += 64) {
       const size = Math.min(64, total - offset);
@@ -394,13 +419,198 @@
     next.tracks.push(t);
     return validate(next);
   }
+  // Region editing. Each operation takes region IDs and returns a new validated
+  // project or throws, so the studio can make one call per undo step. Audio is
+  // never re-encoded here: a cut or join only changes trims, positions, and IDs.
+  const MIN_CUT_SECONDS = .002;  // an audio cut may not leave a piece shorter than this
+  const SAME_SAMPLE = 1e-5;      // seconds; under one sample at 44.1 kHz
+  const regionEnd = (clip, kind, bpm) => clip.start + length(clip, kind, bpm);
+  const tidy = beat => Math.round(beat * 1e9) / 1e9;   // keeps repeated moves free of float dust
+  // Found regions in timeline order (track row, then start). Unknown IDs are an error
+  // so a stale selection can never silently edit less than the user sees.
+  function regionsOf(project, ids) {
+    const wanted = new Set(ids), found = [];
+    project.tracks.forEach((t, trackIndex) => t.clips.forEach(clip => {
+      if (wanted.delete(clip.id)) found.push({ t, clip, trackIndex });
+    }));
+    if (wanted.size) throw new Error("Some selected regions no longer exist.");
+    return found.sort((a, b) => a.trackIndex - b.trackIndex || a.clip.start - b.clip.start);
+  }
+  const splitName = name => {
+    const m = /^(.*) \((\d+)\)$/.exec(name);
+    return (m ? `${m[1]} (${+m[2] + 1})` : `${name} (2)`).slice(0, 200);
+  };
+  // Cut every listed region that spans `at` (absolute beat). The left piece keeps
+  // its ID; the right piece is new. A note held across the cut ends at the cut and
+  // restarts in the right piece, so splitting never deletes notes.
+  function splitClips(project, ids, at) {
+    if (typeof at !== "number" || !Number.isFinite(at) || at < 0) throw new Error("Choose where to cut.");
+    const p = validate(project), created = [];
+    let tooClose = false;
+    for (const { t, clip } of regionsOf(p, ids)) {
+      const start = clip.start, end = regionEnd(clip, t.kind, p.bpm), audio = t.kind === "audio";
+      if (at <= start || at >= end) continue;
+      const before = audio ? (at - start) * 60 / p.bpm : at - start;
+      const after = audio ? (end - at) * 60 / p.bpm : end - at;
+      if (before < (audio ? MIN_CUT_SECONDS : .25) || after < (audio ? MIN_CUT_SECONDS : .25)) { tooClose = true; continue; }
+      const right = copy(clip);
+      right.id = uid(); right.name = splitName(clip.name); right.start = at;
+      if (audio) {
+        right.trimStart = clip.trimStart + before;
+        clip.trimEnd = right.trimStart;
+      } else {
+        const keep = [], move = [];
+        for (const n of clip.notes) {
+          const stop = n.beat + n.duration;
+          if (stop <= before + 1e-9) keep.push(n);
+          else if (n.beat >= before - 1e-9) move.push({ ...n, id: uid(), beat: Math.max(0, n.beat - before) });
+          else {
+            if (before - n.beat >= .01) keep.push({ ...n, duration: before - n.beat });
+            if (stop - before >= .01) move.push({ ...n, id: uid(), beat: 0, duration: stop - before });
+          }
+        }
+        clip.notes = keep; clip.length = before;
+        right.notes = move; right.length = after;
+      }
+      t.clips.push(right); created.push(right.id);
+    }
+    if (!created.length) throw new Error(tooClose
+      ? "That cut is too close to the edge of the region. Cut further in."
+      : "Place the playhead inside the region you want to split.");
+    return { project: validate(p), created };
+  }
+  const touching = (a, b, bpm) => a.assetId === b.assetId &&
+    Math.abs(regionEnd(a, "audio", bpm) - b.start) * 60 / bpm <= SAME_SAMPLE &&
+    Math.abs(a.trimEnd - b.trimStart) <= SAME_SAMPLE;
+  // One entry per track that has two or more of the listed regions. `direct` means
+  // the join needs no new audio: note regions always join, audio only when the
+  // pieces are neighbours cut from the same source.
+  function joinPlan(project, ids) {
+    const groups = new Map();
+    for (const { t, clip } of regionsOf(project, ids)) {
+      if (!groups.has(t)) groups.set(t, []);
+      groups.get(t).push(clip);
+    }
+    const plan = [];
+    for (const [t, clips] of groups) {
+      if (clips.length < 2) continue;
+      plan.push({ trackId: t.id, kind: t.kind, clipIds: clips.map(c => c.id), start: clips[0].start,
+        end: Math.max(...clips.map(c => regionEnd(c, t.kind, project.bpm))),
+        direct: t.kind !== "audio" || clips.every((c, i) => !i || touching(clips[i - 1], c, project.bpm)) });
+    }
+    return plan;
+  }
+  // Join the listed regions into one per track. Audio that is not directly joinable
+  // needs a rendered file: pass `rendered[trackId] = { assetId, duration, name }`, or
+  // catch the error's `needsRender` plan entries, render, and call again.
+  function joinClips(project, ids, rendered = {}) {
+    const p = validate(project), plan = joinPlan(p, ids), joined = [];
+    if (!plan.length) throw new Error("Select two or more regions on the same track to join them.");
+    for (const g of plan) {
+      const t = p.tracks.find(t => t.id === g.trackId);
+      const list = g.clipIds.map(id => t.clips.find(c => c.id === id));
+      let result;
+      if (t.kind !== "audio") {
+        if (g.end - g.start > 256) throw new Error("A joined region can be at most 64 bars long.");
+        const notes = list.flatMap(c => c.notes.map(n => ({ ...n, beat: n.beat + c.start - g.start })))
+          .sort((a, b) => a.beat - b.beat || a.pitch - b.pitch);
+        if (notes.length > 4096) throw new Error("A joined region can hold at most 4096 notes.");
+        result = { ...list[0], length: g.end - g.start, notes };
+      } else if (g.direct) {
+        result = { ...list[0], trimEnd: list[list.length - 1].trimEnd };
+      } else {
+        const r = rendered[g.trackId];
+        if (!r) {
+          const error = new Error("These audio regions must be rendered into one new file to join.");
+          error.needsRender = plan.filter(x => !x.direct);
+          throw error;
+        }
+        result = { id: uid(), name: String(r.name || `${list[0].name} (joined)`).slice(0, 200),
+          start: g.start, assetId: r.assetId, trimStart: 0, trimEnd: r.duration };
+      }
+      const drop = new Set(g.clipIds);
+      t.clips = t.clips.filter(c => !drop.has(c.id)); t.clips.push(result);
+      joined.push({ trackId: t.id, clipId: result.id, count: list.length, direct: g.direct });
+    }
+    return { project: validate(p), joined };
+  }
+  // Move regions together, keeping their spacing. `delta` is beats; `trackShift` is
+  // rows. The group stops at the song start, and the whole move is refused if any
+  // region would land on a track of another kind.
+  function moveClips(project, ids, delta = 0, trackShift = 0) {
+    const p = validate(project), list = regionsOf(p, ids);
+    if (!list.length) throw new Error("Select regions to move.");
+    if (![delta, trackShift].every(Number.isFinite) || !Number.isInteger(trackShift)) throw new Error("Invalid move.");
+    const shift = Math.max(delta, -Math.min(...list.map(x => x.clip.start)));
+    const targets = list.map(x => {
+      const target = p.tracks[x.trackIndex + trackShift];
+      if (!target) throw new Error("There is no track in that direction to move to.");
+      if (target.kind !== x.t.kind) throw new Error("Regions can only move to tracks of the same type.");
+      return target;
+    });
+    list.forEach(({ t, clip }, i) => {
+      clip.start = tidy(clip.start + shift);
+      if (targets[i] !== t) { t.clips = t.clips.filter(c => c !== clip); targets[i].clips.push(clip); }
+    });
+    return { project: validate(p), shift };
+  }
+  // Copies land after the whole group, so the group's internal layout repeats.
+  function duplicateClips(project, ids) {
+    const p = validate(project), list = regionsOf(p, ids), created = [];
+    if (!list.length) throw new Error("Select regions to duplicate.");
+    const first = Math.min(...list.map(x => x.clip.start));
+    const span = Math.max(...list.map(x => regionEnd(x.clip, x.t.kind, p.bpm))) - first;
+    for (const { t, clip } of list) {
+      const c = copy(clip);
+      c.id = uid(); c.start = tidy(clip.start + span);
+      if (c.notes) c.notes.forEach(n => { n.id = uid(); });
+      t.clips.push(c); created.push(c.id);
+    }
+    return { project: validate(p), created };
+  }
+  function removeClips(project, ids) {
+    const p = validate(project), list = regionsOf(p, ids);
+    if (!list.length) throw new Error("Select regions to remove.");
+    for (const { t, clip } of list) t.clips = t.clips.filter(c => c !== clip);
+    return { project: validate(p), removed: list.length };
+  }
+  // Keyboard navigation. left/right stay on the track; up/down go to the nearest
+  // track that has regions and pick the region covering (else nearest to) this start.
+  function neighbor(project, clipId, direction) {
+    const here = regionsOf(project, [clipId])[0];
+    if (direction === "left" || direction === "right") {
+      const row = [...here.t.clips].sort((a, b) => a.start - b.start);
+      return row[row.indexOf(here.clip) + (direction === "left" ? -1 : 1)]?.id ?? null;
+    }
+    const step = direction === "up" ? -1 : 1, at = here.clip.start;
+    for (let i = here.trackIndex + step; i >= 0 && i < project.tracks.length; i += step) {
+      const t = project.tracks[i];
+      if (!t.clips.length) continue;
+      const covering = t.clips.filter(c => c.start <= at + 1e-9 && regionEnd(c, t.kind, project.bpm) > at + 1e-9)
+        .sort((a, b) => b.start - a.start)[0];
+      return (covering || [...t.clips].sort((a, b) => Math.abs(a.start - at) - Math.abs(b.start - at))[0]).id;
+    }
+    return null;
+  }
+  // The region under `beat` on the highest track, else the one starting closest to it.
+  function clipNear(project, beat) {
+    let best = null, gap = Infinity;
+    for (const t of project.tracks) for (const c of t.clips) {
+      const end = regionEnd(c, t.kind, project.bpm);
+      if (c.start <= beat && beat < end) return c.id;
+      const away = beat < c.start ? c.start - beat : beat - end;
+      if (away < gap) { gap = away; best = c.id; }
+    }
+    return best;
+  }
+
   // Agent command engine. applyCommand(project, {op, args}) returns a new,
   // validated project or throws. Track refs: id string or 1-based index.
   // Clip refs: id string or 1-based index within the resolved track.
   const DRUM_NAMES = { kick: 36, snare: 38, hat: 42, clap: 39 };
   const COMMAND_OPS = ["setTempo", "setMaster", "rename", "setLoop", "addTrack",
     "addRegion", "addNote", "setPattern", "moveClip", "resizeClip", "trimClip",
-    "setGain", "mute", "solo", "removeClip", "removeTrack", "duplicateClip"];
+    "setGain", "setColor", "mute", "solo", "removeClip", "removeTrack", "duplicateClip"];
   function refTrack(p, ref) {
     const t = typeof ref === "number" ? p.tracks[ref - 1]
       : p.tracks.find(t => t.id === ref || t.name === ref);
@@ -489,6 +699,11 @@
         break;
       }
       case "setGain": trackOf().gain = num(a.gain, "gain"); break;
+      case "setColor": {
+        const t = trackOf();
+        if (a.color === null || a.color === undefined) delete t.color; else t.color = a.color;
+        break;
+      }
       case "mute": { const t = trackOf(); t.mute = a.on !== false; break; }
       case "solo": { const t = trackOf(); t.solo = a.on !== false; break; }
       case "removeClip": { const { t, c } = clipOf(); t.clips = t.clips.filter(x => x.id !== c.id); break; }
@@ -502,6 +717,7 @@
     return validate(p);
   }
 
-  return { uid, clamp, copy, drums, blank, track, region, length, endBeat, audible,
-    validate, duplicate, duplicateTrack, midiSiblings, noteName, synth, wav, exportMidi, parseMidi, midiBeatToSeconds, appendMidi, appendMelody, COMMAND_OPS, applyCommand };
+  return { uid, clamp, copy, drums, PALETTE, nextColor, blank, track, region, length, endBeat, audible, activeTracks, activeEndBeat,
+    validate, duplicate, duplicateTrack, midiSiblings, noteName, synth, wav, exportMidi, parseMidi, midiBeatToSeconds, appendMidi, appendMelody,
+    regionEnd, splitClips, joinPlan, joinClips, moveClips, duplicateClips, removeClips, neighbor, clipNear, COMMAND_OPS, applyCommand };
 });

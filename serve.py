@@ -233,6 +233,10 @@ class H(http.server.SimpleHTTPRequestHandler):
                 self._send_bytes(200, handle.read(), "application/json; charset=utf-8")
             return
         repo_asset = {
+            "workspace.html": ("workspace.html", "text/html; charset=utf-8"),
+            "workspace.css": ("workspace.css", "text/css; charset=utf-8"),
+            "workspace-files.js": ("workspace-files.js", "text/javascript; charset=utf-8"),
+            "workspace.js": ("workspace.js", "text/javascript; charset=utf-8"),
             "": ("studio.html", "text/html; charset=utf-8"),
             "studio.html": ("studio.html", "text/html; charset=utf-8"),
             "studio.js": ("studio.js", "text/javascript; charset=utf-8"),
