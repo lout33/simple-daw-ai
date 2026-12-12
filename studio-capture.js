@@ -1,5 +1,6 @@
 (() => {
   "use strict";
+  const workletURL = new URL("capture-worklet.js", document.currentScript.src);
   let moduleReady;
   window.StudioCapture = {
     async prepare(ctx, signal) {
@@ -28,7 +29,7 @@
       };
       try {
         signal.throwIfAborted();
-        if (!moduleReady) moduleReady = ctx.audioWorklet.addModule("/capture-worklet.js").catch(error => { moduleReady = null; throw error; });
+        if (!moduleReady) moduleReady = ctx.audioWorklet.addModule(workletURL.href).catch(error => { moduleReady = null; throw error; });
         await moduleReady; signal.throwIfAborted();
         input = ctx.createMediaStreamSource(stream);
         meter = ctx.createAnalyser(); meter.fftSize = 2048;
@@ -44,7 +45,7 @@
             for (const sample of levelSamples) peak = Math.max(peak, Math.abs(sample));
             return peak;
           },
-          start(time, duration) {
+          start(time, duration, onChunk) {
             return new Promise((resolve, reject) => {
               const chunks = [];
               let settled = false;
@@ -68,7 +69,7 @@
               node.onprocessorerror = () => finish(new Error("The microphone recorder failed."));
               stream.getAudioTracks().forEach(track => { track.onended = () => finish(new Error("The microphone disconnected.")); });
               node.port.onmessage = ({ data }) => {
-                if (data.type === "chunk") chunks.push(data.samples);
+                if (data.type === "chunk") { chunks.push(data.samples); onChunk?.(data.samples); }
                 if (data.type === "done") finish();
               };
               node.port.postMessage({ type: "start", startFrame: Math.round(time * ctx.sampleRate),

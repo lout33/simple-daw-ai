@@ -7,8 +7,27 @@ ctx=new AudioContext();
 const files=[4,8,12].map(n=>new File([C.wav([new Float32Array(n*44100).fill(.12),new Float32Array(n*44100).fill(.12)],44100)],'test-'+n+'.wav'));
 await load(files);
 test(duration===12,'WAV');
+const fitted=scale;
+$("minus").click();
+test(scale<fitted && $("sheet").clientWidth>=main.clientWidth,'wider timeline');
+zoom(-60);
+test(Math.abs(scale*8-fitted)<.01 && $("minus").disabled,'8x zoom out');
+$("fit").click();
+test(scale===fitted && !$("minus").disabled,'fit restores scale');
 $("newTrack").click();
 test(project.tracks.length===4,'add');
+const active=()=>document.querySelector('.active-track')?.id;
+const press=key=>document.dispatchEvent(new KeyboardEvent("keydown",{key}));
+test(active()===project.tracks[3].id && !selected,'new track focus');
+const name=document.querySelector('.name'), before=C.copy(project);
+name.click();
+test(active()===project.tracks[0].id && name.getAttribute("aria-pressed")==="true",'header selects');
+name.click();
+test(!active() && !selected,'header deselects');
+press("ArrowDown");press("ArrowDown");
+test(active()===project.tracks[1].id,'keyboard navigation');
+press("Escape");
+test(!active() && JSON.stringify(before)===JSON.stringify(project),'selection leaves mix alone');
 function drag(el,x,y,dx,dy){
  const capture=main.setPointerCapture,release=main.releasePointerCapture;
  main.setPointerCapture=main.releasePointerCapture=()=>{};
@@ -18,6 +37,7 @@ function drag(el,x,y,dx,dy){
 const clip=document.querySelector('.clip');
 drag(clip,240,150,scale,348);
 test(project.tracks[3].clips.length===1 && Math.abs(seconds(project.tracks[3].clips[0].start)-1)<.02,'drag');
+test(active()===project.tracks[3].id && selected===clip.id,'selection follows moved clip');
 seek(3);$("cut").click();test(project.tracks[3].clips.length===2,'cut');
 $("copy").click();test(project.tracks[3].clips.length===3,'duplicate');
 $("remove").click();$("undo").click();test(project.tracks[3].clips.length===3,'undo');
@@ -26,7 +46,7 @@ drag($("ticks"),side()+scale,88,scale*2,0);
 test(cycle && Math.abs(loop.end-3)<.02,'loop');
 $("play").click();test(running && voices.length>=3,'schedule');
 $("play").click();
-document.querySelector('.title button').click();test(project.tracks.length===3,'remove track');
+document.querySelector('.remove-track').click();test(project.tracks.length===3,'remove track');
 $("undo").click();test(project.tracks.length===4,'restore');
 function directory(){const files=new Map();return {name:"test",isSameEntry:async d=>d.files===files,files,
 getDirectoryHandle:async name=>{if(!files.has(name))files.set(name,directory());return files.get(name)},

@@ -16,7 +16,7 @@ function notify(message, persistent = false) {
 }
 
 let loop = null, cycle = false, nextCycle = 0, timer;
-let selected = null, span = 0, busy = false, gesture = null;
+let activeTrack = null, selected = null, span = 0, busy = false, gesture = null;
 const past = [], future = [];
 const seconds = beats => beats * 60 / project.bpm;
 const beats = time => time * project.bpm / 60;
@@ -139,8 +139,28 @@ $("cycle").onclick=()=>setLoop(loop || {start:0,end:duration},!cycle);
 $("play").onclick = () => running ? stop() : start();
 $("home").onclick = () => { seek(cycle?loop.start:0); main.scrollLeft=position*scale; };
 document.onkeydown = e => {
+  if (recording || (e.code==="KeyR" && !e.metaKey && !e.ctrlKey && !e.altKey)) {
+    if (["KeyR","Space","Escape"].includes(e.code)) {
+      e.preventDefault();
+      if (!e.repeat) toggleRecord(e.code==="Escape");
+    }
+    return;
+  }
   if (gesture) { if(e.key==="Escape") cancelDrag(); return; }
   const mod=e.metaKey||e.ctrlKey, key=e.key.toLowerCase();
+  if (!mod && !e.altKey && !$("menu").matches(":popover-open")) {
+    if (key==="escape") { select(null,null); return; }
+    if ((key==="arrowup" || key==="arrowdown") && project.tracks.length &&
+        !e.target.matches?.("input,textarea,select,[contenteditable]")) {
+      e.preventDefault();
+      const i=project.tracks.findIndex(t=>t.id===activeTrack);
+      const down=key==="arrowdown", last=project.tracks.length-1;
+      const index=i<0 ? (down?0:last) : C.clamp(i+(down?1:-1),0,last);
+      select(null,project.tracks[index].id);
+      $(activeTrack).scrollIntoView({block:"nearest",inline:"nearest"});
+      return;
+    }
+  }
   let id;
   if (mod && key==="z") id=e.shiftKey?"redo":"undo";
   else if (mod && key==="d" && selected) id="copy";
@@ -175,8 +195,14 @@ function draw(canvas, values, color) {
 }
 function layout() {
   const width = Math.max(1,main.clientWidth-side()-16);
-  scale = width / (span || 30) * 2**(Number($("level").value)/20);
-  $("sheet").style.width = side() + width * 2**(Number($("level").value)/20) + 16 + "px";
+  const control=$("level"), factor=2**(Number(control.value)/20);
+  scale = width / (span || 30) * factor;
+  // Keep all lanes full width when the audio takes up only part of the ruler.
+  $("sheet").style.width = side() + width * Math.max(1,factor) + 16 + "px";
+  control.title=Math.round(factor*1000)/10+"%";
+  control.setAttribute("aria-valuetext",control.title);
+  $("minus").disabled=control.value===control.min;
+  $("plus").disabled=control.value===control.max;
   const base = 10**Math.floor(Math.log10(84/scale));
   const step = [1,2,5,10].map(n => n*base).find(n => n*scale >= 83.99);
   $("sheet").style.setProperty("--step", step*scale+"px");
@@ -214,13 +240,27 @@ main.addEventListener("wheel", e => {
 },{passive:false});
 new ResizeObserver(layout).observe(main);
 
-function select(id) {
-  selected=id;
-  for (const el of document.querySelectorAll(".clip")) el.classList.toggle("selected",el.id===id);
-  $("actions").hidden=!id;
+// Clip edits always follow the clip's owner. Selecting a track alone never
+// selects its contents or changes which tracks can be heard.
+function select(id, trackId=activeTrack) {
+  const owner=id && project.tracks.find(t=>t.clips.some(c=>c.id===id));
+  selected=owner ? id : null;
+  activeTrack=owner?.id ?? project.tracks.find(t=>t.id===trackId)?.id ?? null;
+  for (const row of $("rows").children) {
+    const active=row.id===activeTrack;
+    row.classList.toggle("active-track",active);
+    const name=row.querySelector(".name");
+    if(name)name.setAttribute("aria-pressed",String(active));
+    for(const el of row.querySelectorAll(".clip")) el.classList.toggle("selected",el.id===selected);
+  }
+  $("actions").hidden=!selected;
 }
 function render() {
   duration=seconds(C.endBeat(project));
+  if(span && duration>span && +$("level").value<0) {
+    // Keep the same seconds per pixel when moving into exposed empty space.
+    $("level").value=Math.min(0,+$("level").value+20*Math.log2(duration/span));
+  }
   span=Math.max(span,duration);
   if (!duration) { span=0; loop=null; cycle=false; }
   if (loop && loop.end>duration) {
@@ -238,16 +278,16 @@ function render() {
   $("undo").disabled=!past.length;
   $("redo").disabled=!future.length;
   fileStatus();
-  select(selected && $(selected) ? selected : null);
+  select(selected);
   levels();
   layout();
 }
-function snapshot() {return {tracks:C.copy(project.tracks),selected,loop,cycle};}
+function snapshot() {return {tracks:C.copy(project.tracks),selected,activeTrack,loop,cycle};}
 function apply(state) {
   const resume=running;
   stop();
   project.tracks=state.tracks;
-  ({selected,loop,cycle}=state);
+  ({selected,activeTrack,loop,cycle}=state);
   render();
   markDirty();
   if(resume) start();
@@ -286,7 +326,12 @@ function newTrack(index) {
   return t;
 }
 $("newTrack").onclick=()=>{
-  change(next=>next.tracks.push(newTrack(next.tracks.length)));
+  change(next=>{
+    const track=newTrack(next.tracks.length);
+    next.tracks.push(track);
+    next.activeTrack=track.id;
+    next.selected=null;
+  });
   main.scrollTop=main.scrollHeight;
 };
 function rowFor(t,index) {
@@ -295,10 +340,16 @@ function rowFor(t,index) {
   row.id=t.id;
   row.dataset.index=index;
   row.style.setProperty("--c",t.color);
-  row.innerHTML='<div class="side"><div class="title"><div class="name"></div><button title="Quitar pista (⌘Z para recuperar)">×</button></div><div class="tools"><button title="Silenciar">M</button><button title="Solo">S</button><input type="range" aria-label="Volumen" min="0" max="1" step=".01"></div></div>';
+  row.innerHTML='<div class="side"><div class="title"><button class="name" type="button" aria-pressed="false"></button><button class="remove-track" title="Quitar pista (⌘Z para recuperar)">×</button></div><div class="tools"><button title="Silenciar">M</button><button title="Solo">S</button><input type="range" aria-label="Volumen" min="0" max="1" step=".01"></div></div>';
   const name=row.querySelector(".name");
-  name.title=name.textContent=t.name;
-  row.querySelector(".title button").onclick=()=>change(next=>next.tracks.splice(index,1));
+  name.textContent=t.name;
+  name.title=t.name+" · Seleccionar o deseleccionar pista";
+  name.setAttribute("aria-label","Seleccionar pista "+t.name);
+  row.querySelector(".side").onclick=e=>{
+    if(gesture || busy || (e.target.closest("button,input") && !e.target.closest(".name")))return;
+    select(null,activeTrack===t.id ? null : t.id);
+  };
+  row.querySelector(".remove-track").onclick=()=>change(next=>next.tracks.splice(index,1));
   row.querySelectorAll(".tools button").forEach((button,i)=>{
     const prop=i?"solo":"mute";
     button.setAttribute("aria-pressed",t[prop]);
@@ -325,12 +376,13 @@ function rowFor(t,index) {
   $("rows").append(row);
 }
 main.onpointerdown=e=>{
-  if(e.button!==0 || busy || gesture || e.target.closest(".side,button") || !duration || e.clientX<side()) return;
+  if(e.button!==0 || busy || gesture || e.target.closest(".side,button") || e.clientX<side()) return;
   const el=e.target.closest(".clip"), ruler=e.target.closest("#ticks");
   const row=e.target.closest(".row"), index=Number(row?.dataset.index);
   const clip=el && project.tracks[index].clips.find(c=>c.id===el.id);
   if(el) select(el.id);
-  else if(!ruler) select(null);
+  else if(!ruler) select(null,row?.id ?? null);
+  if(!duration)return;
   gesture={x:e.clientX,y:e.clientY,id:e.pointerId,el,index,clip,ruler,edge:e.target.dataset.edge,
     moveRange:e.target.closest("#range") && !e.shiftKey, at:timeAt(e),scroll:main.scrollLeft};
   main.setPointerCapture(e.pointerId);
@@ -451,7 +503,7 @@ document.ondrop = e => {
   document.body.classList.remove("drop");
   load([...e.dataTransfer.files],e.target.closest(".row")?.id);
 };
-window.onbeforeunload = e => { if (dirty || saving) { e.preventDefault(); e.returnValue = true; } };
+window.onbeforeunload = e => { if (dirty || saving || recording) { e.preventDefault(); e.returnValue = true; } };
 for (let i = -26; i <= 26; i++) {
   const h = 1 + Math.exp(-i*i/180)*(8+32*Math.cos(i*.81)**2);
   const line = document.createElementNS("http://www.w3.org/2000/svg","path");
@@ -459,3 +511,137 @@ for (let i = -26; i <= 26; i++) {
   line.setAttribute("opacity",1-Math.abs(i)/31);
   $("wave").append(line);
 }
+
+// Capture is separate from playback transport so a take can extend past the
+// last backing clip. Both are scheduled against the same AudioContext frame.
+let recording=null;
+function recordMode(active) {
+  document.body.classList.toggle("capturing",active);
+  for(const el of document.querySelectorAll("header > :not(.transport),.transport button:not(#record),main,footer"))
+    el.inert=active;
+  const button=$("record");
+  button.setAttribute("aria-pressed",active);
+  button.title=active?"Detener (R o espacio) · Esc para cancelar":"Grabar en pista nueva (R) · Usa auriculares";
+  button.setAttribute("aria-label",active?"Detener grabación":"Grabar");
+}
+function liveRow(take) {
+  const row=document.createElement("div");
+  row.id="live";row.className="row";
+  row.innerHTML='<div class="side"><span>● Grabando</span><meter aria-label="Nivel de entrada" min="0" max="1" high=".95" optimum=".5"></meter></div><canvas></canvas>';
+  $("rows").append(row);
+  $("empty").hidden=true;
+  $("head").hidden=false;
+  main.scrollTop=main.scrollHeight;
+  const canvas=row.querySelector("canvas"), meter=row.querySelector("meter");
+  canvas.width=2048;canvas.height=100;
+  const g=canvas.getContext("2d");
+  let last=0;
+  function frame(){
+    if(recording!==take)return;
+    position=C.clamp(ctx.currentTime-anchor,take.at,take.end);
+    if(position>(span||30)){span=Math.min(600,position+30);layout();}
+    paintTime();
+    const x=position*scale;
+    if(x<main.scrollLeft || x>main.scrollLeft+main.clientWidth-side()-8)main.scrollLeft=Math.max(0,x-60);
+    meter.value=Math.sqrt(take.mic.level());
+    canvas.style.left=side()+take.at*scale+"px";
+    canvas.style.width=Math.max(3,(position-take.at)*scale)+"px";
+    const peaks=take.envelope;
+    if(last!==peaks.length){
+      last=peaks.length;
+      g.clearRect(0,0,canvas.width,100);
+      g.fillStyle="#ff8293";
+      const dx=canvas.width/last;
+      for(let i=0;i<last;i++){
+        const h=Math.max(1,peaks[i]*49);
+        g.fillRect(i*dx,50-h,Math.ceil(dx),2*h);
+      }
+    }
+    take.frame=requestAnimationFrame(frame);
+  }
+  frame();
+}
+function insertTake(take,samples) {
+  const buffer=ctx.createBuffer(1,samples.length,ctx.sampleRate);
+  buffer.copyToChannel(samples,0);
+  const id=C.uid(), name=take.name+".wav";
+  const blob=new Blob([C.wav([samples],ctx.sampleRate)],{type:"audio/wav"});
+  const t=newTrack(project.tracks.length);
+  t.name=take.name;t.color="#ff7588";t.gain=1;
+  // In comparison mode the reference is soloed. Keep the new voice audible.
+  t.solo=project.tracks.some(track=>track.solo);
+  const clip={id:C.uid(),assetId:id,name,start:beats(take.at),trimStart:0,trimEnd:buffer.duration};
+  t.clips.push(clip);
+  assets.set(id,{id,name,blob,buffer,peaks:peaks(buffer)});
+  change(next=>{next.tracks.push(t);next.selected=clip.id;});
+  main.scrollTop=main.scrollHeight;
+  const peak=Math.max(...assets.get(id).peaks);
+  if(peak<.0001)notify("Toma silenciosa. Revisa la entrada del micrófono.");
+  else if(peak>=.999)notify("Posible saturación. Baja la ganancia del micrófono.");
+  else notify(t.name+" · "+buffer.duration.toFixed(2)+" s · Espacio para escuchar");
+}
+async function toggleRecord(cancel=false) {
+  if(recording){
+    if(cancel || !recording.started)recording.controller.abort();
+    else recording.mic.stop();
+    return;
+  }
+  if(cancel || busy || gesture)return;
+  if(project.tracks.length>=32)return notify("Necesitas una pista libre. El máximo es 32.");
+  const at=cycle?loop.start:now(),end=cycle?loop.end:600;
+  if(end-at<.05)return notify("Elige un punto anterior al límite de 10 minutos.");
+  let n=1;
+  while(project.tracks.some(t=>t.name==="Toma "+n))n++;
+  const take={at,end,name:"Toma "+n,controller:new AbortController(),envelope:[]};
+  const {signal}=take.controller;
+  recording=take;
+  busy=true;
+  stop(at);
+  recordMode(true);
+  $("info").textContent="Esperando el micrófono · Esc para cancelar";
+  notify("Usa auriculares para que la base no entre por el micrófono.",true);
+  let samples,error;
+  try{
+    ctx ||= new AudioContext();
+    const resume=ctx.resume();
+    take.mic=await StudioCapture.prepare(ctx,signal);
+    await resume;
+    signal.throwIfAborted();
+    const when=ctx.currentTime+.08;
+    anchor=when-at;
+    schedule(at,end,when);
+    $("info").textContent="● "+take.name+(cycle?" · Una vuelta":"")+" · Espacio para terminar · Esc para cancelar";
+    notify("");
+    liveRow(take);
+    take.started=true;
+    const frames=Math.floor((end-at)*ctx.sampleRate);
+    samples=await take.mic.start(when,frames/ctx.sampleRate,chunk=>{
+      let peak=0;
+      for(const v of chunk)peak=Math.max(peak,Math.abs(v));
+      take.envelope.push(peak);
+    });
+    if(samples.length>frames)samples=samples.subarray(0,frames);
+  }catch(e){error=e;}
+  finally{
+    cancelAnimationFrame(take.frame);
+    take.mic?.dispose();
+    stop(at);
+    recording=null;
+    busy=false;
+    recordMode(false);
+  }
+  if(samples?.length>=ctx?.sampleRate*.04){
+    insertTake(take,samples);
+    return;
+  }
+  render();
+  const messages={
+    NotAllowedError:"Permite el micrófono en los ajustes del sitio y de macOS.",
+    NotFoundError:"No se encontró un micrófono.",
+    NotReadableError:"No se pudo abrir el micrófono. Revisa el dispositivo de entrada.",
+    AbortError:"Grabación cancelada."
+  };
+  notify(messages[error?.name] || error?.message || "Toma demasiado corta.");
+}
+$("record").onclick=()=>toggleRecord();
+window.addEventListener("pagehide",()=>recording?.controller.abort());

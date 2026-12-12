@@ -132,7 +132,7 @@ async function replaceProject(open) {
     folder=dir;lastManifest=next.raw??null;
     loop=next.range||null;cycle=!!next.enabled;
     dirty=false;past.length=future.length=0;
-    selected=null;span=0;$("level").value=0;
+    selected=null;activeTrack=null;span=0;$("level").value=0;
     main.scrollLeft=main.scrollTop=0;
     render();
     notify(dir?"Proyecto abierto":"Nuevo proyecto");

@@ -15,6 +15,20 @@ drag edges to trim, click to seek, and drag the ruler to cycle a range.
 Space plays or pauses. C toggles the cycle. S splits a selected clip.
 Cmd/Ctrl+D duplicates it. Backspace removes it. Cmd/Ctrl+Z undoes edits.
 
+Click a track header to select it, click again or press Escape to clear it.
+Up and Down move between tracks. A checkmark and tinted lane indicate the
+active track. A white outline marks the clip targeted by edit commands.
+Selecting a track leaves mute, solo and recording placement unchanged.
+
+On localhost, click the red record button or press R to record the default
+microphone to a new mono WAV track. Use headphones. The microphone is not
+monitored back to the speakers. Press Space or R to finish, Escape to cancel.
+Recording starts at the playhead and stops by the 10-minute project boundary.
+With Cycle enabled it records one pass from the start of the selected range.
+The take joins any soloed backing tracks. Playback and capture share a clock,
+but device latency is not calibrated. Save the project to keep the recording.
+See [synthetic recording checks](test_workspace_recording.js).
+
 The title menu creates, renames and opens projects. Use Cmd/Ctrl+S to pick a
 dedicated project folder and grant write access. The first save copies used
 media to `assets/` and writes `project.json`. Subsequent edits autosave after
