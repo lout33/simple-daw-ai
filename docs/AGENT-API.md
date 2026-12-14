@@ -1,5 +1,35 @@
 # Agent API
 
+## Audio workspace on port 8096
+
+Use the following page-local API in the open workspace when the user asks for
+a voice edit. It requires one selected audio clip. The browser runs the audio
+processing locally. An external agent interprets the user's request.
+
+```js
+const target = window.workspaceAgent.selection();
+if (target) {
+  await window.workspaceAgent.propose({
+    id: target.id, revision: target.revision,
+    lowCut: 75, presenceDb: 1.5, levelDb: -1
+  });
+}
+```
+
+Read the current selection and verify its identity before proposing values.
+The proposal replaces the clip's voice settings. To retain prior values, spread
+`target.voiceEdit` before the desired changes. Omitted settings default to zero.
+Low cut runs from 0 (off) to 250 Hz. Presence is a 3 kHz bell from −12 to
++12 dB. Level ranges from −24 to +12 dB.
+
+A true result means the audition is ready. Leave the A/B choice to the user.
+The buttons play the isolated clip, including its track level and pan, with
+mute and solo ignored. Applying stores the settings on the clip and creates
+one undo step. Discarding leaves project data untouched. Re-read the selection
+after acceptance to verify the stored settings. No audio is uploaded.
+
+## Original studio on port 8094
+
 The studio is built to be driven by an agent. The browser keeps a structural
 copy of the live session on the local server (no audio bytes), and the server
 queues JSON commands that the open page applies within about a second, through
@@ -53,6 +83,7 @@ Beats are quarter notes; bar 1 starts at beat 0.
 | `resizeClip` | `{track, clip, length}` | Note region length in beats. Fails if notes fall outside. |
 | `trimClip` | `{track, clip, trimStart?, trimEnd?}` | Non-destructive audio trim, in seconds. |
 | `setGain` | `{track, gain}` | Track volume 0–1.5. |
+| `setColor` | `{track, color}` | Track color as `#rrggbb`; `null` clears it. MIDI and audio imports get one color per file automatically. |
 | `mute` / `solo` | `{track, on?}` | `on` defaults to true. |
 | `duplicateClip` | `{track, clip}` | Copy placed right after the original. |
 | `removeClip` | `{track, clip}` | Removes the region (undo restores it). |

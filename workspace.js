@@ -16,7 +16,7 @@ function notify(message, persistent = false) {
 }
 
 let loop = null, cycle = false, nextCycle = 0, timer;
-let activeTrack = null, selected = null, span = 0, busy = false, gesture = null;
+let activeTrack = null, selected = null, selectedIds = [], span = 0, busy = false, gesture = null;
 const past = [], future = [];
 const seconds = beats => beats * 60 / project.bpm;
 const beats = time => time * project.bpm / 60;
@@ -25,7 +25,7 @@ function now() {
   if (!running) return position;
   const t = Math.max(position,ctx.currentTime-anchor);
   if (cycle && t >= loop.end) return loop.start + (t-loop.end) % (loop.end-loop.start);
-  return Math.min(duration,t);
+  return cycle?t:Math.min(duration,t);
 }
 function paintTime() {
   const t = now();
@@ -58,27 +58,93 @@ function stop(at = now()) {
 }
 function levels() {
   for (const t of project.tracks) $(t.id).classList.toggle("quiet", !C.audible(project,t));
-  for (const {track, gain} of voices) {
+  for (const {track, gain,pan} of voices) {
+    pan.pan.setTargetAtTime(track.pan || 0,ctx.currentTime,.006);
     const value = C.audible(project,track) ? track.gain * project.master : 0;
     gain.gain.setTargetAtTime(value, ctx.currentTime, .006);
   }
 }
+// Quantize both boundaries independently on the output clock. A duration
+// rounded separately can make adjoining slices play the same sample twice.
+function playSlice(source,rate,start,end,offset) {
+  const a=Math.round(start*rate), b=Math.round(end*rate);
+  if(b<=a){source.disconnect();return false;}
+  source.start(a/rate,Math.round(offset*source.buffer.sampleRate)/source.buffer.sampleRate);
+  source.stop(b/rate);
+  return true;
+}
+// Same stereo path for playback, cycle backing and WAV. Upmix mono before
+// panning so a centred mic keeps its original level in both channels.
+function trackPan(engine,track,destination){
+  const pan=engine.createStereoPanner();
+  pan.channelCountMode="explicit";
+  pan.pan.value=track.pan || 0;
+  pan.connect(destination);
+  return pan;
+}
+function clipEnvelope(c){
+  const length=c.trimEnd-c.trimStart,fi=c.fadeIn||0,fo=c.fadeOut||0;
+  const left=c.fadeInOffset||0,right=c.fadeOutOffset||0;
+  const scale=10**((c.gainDb||0)/20);
+  const value=x=>scale*Math.max(0,Math.min(1,fi?(x+left)/fi:1,fo?(length-x+right)/fo:1));
+  const corners=[fi-left,length-fo+right];
+  if(fi && fo && corners[0]>corners[1])corners.splice(0,2,(fi*(length+right)-fo*left)/(fi+fo));
+  return {value,corners:[...corners.filter(x=>x>0 && x<length),length]};
+}
+function automateClip(param,c,when,offset){
+  const env=clipEnvelope(c);
+  param.cancelScheduledValues(when);
+  param.setValueAtTime(env.value(offset),when);
+  for(const x of env.corners)if(x>offset && x<=c.trimEnd-c.trimStart)
+    param.linearRampToValueAtTime(env.value(x),when+(x-offset));
+}
+function clipNode(engine,c,source,target,when,offset){
+  const node=engine.createGain();
+  automateClip(node.gain,c,when,offset);
+  let tail=source;
+  const fx=c.voiceEdit;
+  if(fx){
+    if(fx.lowCut){
+      const filter=engine.createBiquadFilter();
+      filter.type="highpass";
+      filter.frequency.value=fx.lowCut;
+      filter.Q.value=0;
+      tail=tail.connect(filter);
+    }
+    if(fx.presenceDb){
+      const filter=engine.createBiquadFilter();
+      filter.type="peaking";
+      filter.frequency.value=3000;
+      filter.gain.value=fx.presenceDb;
+      tail=tail.connect(filter);
+    }
+    const level=engine.createGain();
+    level.gain.value=10**(fx.levelDb/20);
+    tail=tail.connect(level);
+  }
+  tail.connect(node).connect(target);
+  return node;
+}
 // Schedule only the intersection of each clip with this pass through the ruler.
-function schedule(from,to,when) {
+function schedule(from,to,when,exclude=null) {
   for (const track of project.tracks) for (const clip of track.clips) {
+    if(track.id===exclude)continue;
     const begin = seconds(clip.start), a = Math.max(begin,from);
     const b = Math.min(to,begin + clip.trimEnd-clip.trimStart);
     if (b<=a) continue;
     const source = ctx.createBufferSource(), gain = ctx.createGain();
     source.buffer = assets.get(clip.assetId).buffer;
     gain.gain.value = C.audible(project,track) ? track.gain * project.master : 0;
-    source.connect(gain).connect(ctx.destination);
+    const pan=trackPan(ctx,track,listenBus());
+    gain.connect(pan);
+    const at=Math.round((when+a-from)*ctx.sampleRate)/ctx.sampleRate;
+    const region=clipNode(ctx,clip,source,gain,at,a-begin);
     source.onended = () => {
       source.disconnect(); gain.disconnect();
       voices = voices.filter(v=>v.source!==source);
     };
-    source.start(when+(a-from),clip.trimStart+(a-begin),b-a);
-    voices.push({source,gain,track});
+    if(!playSlice(source,ctx.sampleRate,when+(a-from),when+(b-from),clip.trimStart+(a-begin))){gain.disconnect();continue;}
+    voices.push({source,gain,track,pan,clip,region,at,offset:a-begin});
   }
 }
 function queueLoops() {
@@ -126,7 +192,9 @@ function setLoop(range,on,at=now()) {
   if (resume) start();
 }
 function paintRange(range=loop) {
+  $("cycle").disabled=!loop && duration<.05;
   $("cycle").setAttribute("aria-pressed",cycle);
+  recordHint();
   const el=$("range");
   el.hidden=!range;
   if (!range) return;
@@ -139,6 +207,12 @@ $("cycle").onclick=()=>setLoop(loop || {start:0,end:duration},!cycle);
 $("play").onclick = () => running ? stop() : start();
 $("home").onclick = () => { seek(cycle?loop.start:0); main.scrollLeft=position*scale; };
 document.onkeydown = e => {
+  if ($("library")?.open || $("review").open) return;
+  if(e.target?.tagName==="SELECT" && e.key!==" " && e.key!=="Escape")return;
+  if(e.key==="Escape" && !$("passes").hidden && !gesture){
+    closePasses();
+    return;
+  }
   if (recording || (e.code==="KeyR" && !e.metaKey && !e.ctrlKey && !e.altKey)) {
     if (["KeyR","Space","Escape"].includes(e.code)) {
       e.preventDefault();
@@ -146,8 +220,17 @@ document.onkeydown = e => {
     }
     return;
   }
+  if(e.target?.matches?.(".track-edit") || $("clipPanel")?.matches(":popover-open") && e.key==="Escape")return;
   if (gesture) { if(e.key==="Escape") cancelDrag(); return; }
   const mod=e.metaKey||e.ctrlKey, key=e.key.toLowerCase();
+  if(!mod && !$("menu").matches(":popover-open") && activeTrack && !e.target.matches?.("input,textarea,select,[contenteditable]")){
+    if(e.altKey && ["arrowup","arrowdown"].includes(key)){
+      e.preventDefault();
+      moveTrack(activeTrack,project.tracks.findIndex(t=>t.id===activeTrack)+(key==="arrowup"?-1:1));
+      return;
+    }
+    if(key==="f2"){e.preventDefault();renameTrack(activeTrack);return;}
+  }
   if (!mod && !e.altKey && !$("menu").matches(":popover-open")) {
     if (key==="escape") { select(null,null); return; }
     if ((key==="arrowup" || key==="arrowdown") && project.tracks.length &&
@@ -181,7 +264,8 @@ function peaks(buffer) {
   }
   return values;
 }
-function draw(canvas, values, color) {
+function draw(canvas, values, color, clip) {
+  const env=clip && clipEnvelope(clip);
   const w = canvas.width = Math.min(16000, Math.ceil(canvas.clientWidth*devicePixelRatio));
   const h = canvas.height = 148, g = canvas.getContext("2d");
   g.fillStyle = color;
@@ -189,6 +273,7 @@ function draw(canvas, values, color) {
     let v = 0;
     for (let j = Math.floor(x*values.length/w); j < (x+1)*values.length/w && j < values.length; j++)
       v = Math.max(v,values[j]);
+    if(env)v*=env.value(x/w*(clip.trimEnd-clip.trimStart));
     const r = Math.max(1, v*h*.47);
     g.fillRect(x,h/2-r,1,2*r);
   }
@@ -216,9 +301,16 @@ function layout() {
   for(const t of project.tracks) for(const clip of t.clips) {
     const el=$(clip.id), asset=assets.get(clip.assetId);
     el.style.left=side()+seconds(clip.start)*scale+"px";
-    el.style.width=Math.max(3,(clip.trimEnd-clip.trimStart)*scale)+"px";
+    const width=Math.max(3,(clip.trimEnd-clip.trimStart)*scale);
+    el.style.width=width+"px";
+    const db=clip.gainDb;
+    el.querySelector(".clip-name").textContent=(db?(db>0?"+":"")+db+" dB · ":"")+clip.name;
+    if(clip.takes){
+      el.classList.toggle("tiny-take",width<58);
+      el.classList.toggle("align-end",seconds(clip.start)*scale+90>$("sheet").clientWidth-side());
+    }
     const ratio=asset.peaks.length/asset.buffer.duration;
-    draw(el.querySelector("canvas"),asset.peaks.subarray(Math.floor(clip.trimStart*ratio),Math.ceil(clip.trimEnd*ratio)),t.color);
+    draw(el.querySelector("canvas"),asset.peaks.subarray(Math.floor(clip.trimStart*ratio),Math.ceil(clip.trimEnd*ratio)),t.color,clip);
   }
   paintRange();
   paintTime();
@@ -232,7 +324,7 @@ function zoom(level, x = C.clamp(now()*scale-main.scrollLeft,0,main.clientWidth-
 $("level").oninput = e => zoom(e.target.value);
 $("plus").onclick = () => zoom(+$("level").value+10);
 $("minus").onclick = () => zoom(+$("level").value-10);
-$("fit").onclick = () => {span=duration;zoom(0);};
+$("fit").onclick = () => {span=Math.max(duration,loop?.end||0);zoom(0);};
 main.addEventListener("wheel", e => {
   if (!e.ctrlKey && !e.metaKey) return;
   e.preventDefault();
@@ -243,17 +335,33 @@ new ResizeObserver(layout).observe(main);
 // Clip edits always follow the clip's owner. Selecting a track alone never
 // selects its contents or changes which tracks can be heard.
 function select(id, trackId=activeTrack) {
-  const owner=id && project.tracks.find(t=>t.clips.some(c=>c.id===id));
-  selected=owner ? id : null;
+  selectMany(id ? [id] : [],trackId);
+}
+function selectMany(ids,trackId=activeTrack) {
+  const owners=new Map();
+  for(const t of project.tracks) for(const c of t.clips) owners.set(c.id,t);
+  const group=new Set(ids.filter(id=>owners.has(id)));
+  selectedIds=[...group];
+  selected=selectedIds.at(-1) ?? null;
+  const owner=owners.get(selected);
   activeTrack=owner?.id ?? project.tracks.find(t=>t.id===trackId)?.id ?? null;
   for (const row of $("rows").children) {
     const active=row.id===activeTrack;
     row.classList.toggle("active-track",active);
     const name=row.querySelector(".name");
     if(name)name.setAttribute("aria-pressed",String(active));
-    for(const el of row.querySelectorAll(".clip")) el.classList.toggle("selected",el.id===selected);
+    for(const el of row.querySelectorAll(".clip")) el.classList.toggle("selected",group.has(el.id));
   }
   $("actions").hidden=!selected;
+  const current=group.size===1 && owner?.clips.find(c=>c.id===selected);
+  $("comparePasses").hidden=!current?.takes;
+  if(!$("passes").hidden){
+    if(current?.takes)showPasses(current);
+    else closePasses();
+  }
+  if($("clipPanel")?.matches(":popover-open"))$("clipPanel").hidePopover();
+  $("recoverAudio").hidden=group.size!==1 || !owner?.clips.find(c=>c.id===selected)?.previous?.length;
+  recordHint();
 }
 function render() {
   duration=seconds(C.endBeat(project));
@@ -262,12 +370,9 @@ function render() {
     $("level").value=Math.min(0,+$("level").value+20*Math.log2(duration/span));
   }
   span=Math.max(span,duration);
-  if (!duration) { span=0; loop=null; cycle=false; }
-  if (loop && loop.end>duration) {
-    if (duration-loop.start>=.05) loop={...loop,end:duration};
-    else { loop=null; cycle=false; }
-  }
-  position=Math.min(position,duration);
+  if (!duration) span=0;
+  if(loop)span=Math.max(span,loop.end);
+  position=Math.min(position,cycle?loop.end:duration);
   $("rows").replaceChildren();
   project.tracks.forEach(rowFor);
   const n=project.tracks.length;
@@ -278,16 +383,16 @@ function render() {
   $("undo").disabled=!past.length;
   $("redo").disabled=!future.length;
   fileStatus();
-  select(selected);
+  selectMany(selectedIds);
   levels();
   layout();
 }
-function snapshot() {return {tracks:C.copy(project.tracks),selected,activeTrack,loop,cycle};}
+function snapshot() {return {tracks:C.copy(project.tracks),selectedIds:[...selectedIds],activeTrack,loop,cycle};}
 function apply(state) {
   const resume=running;
   stop();
   project.tracks=state.tracks;
-  ({selected,activeTrack,loop,cycle}=state);
+  ({selectedIds,activeTrack,loop,cycle}=state);
   render();
   markDirty();
   if(resume) start();
@@ -299,10 +404,15 @@ function change(operation) {
     operation(next);
     C.validate({...project,tracks:next.tracks});
   } catch(e) {notify(e.message);return;}
-  past.push(snapshot());
-  if(past.length>80) past.shift();
-  future.length=0;
+  rememberEdit();
   apply(next);
+}
+function rememberEdit(){
+  past.push(snapshot());
+  if(past.length>80)past.shift();
+  future.length=0;
+  $("undo").disabled=false;
+  $("redo").disabled=true;
 }
 function historyStep(from,to) {
   if(!busy && !gesture && from.length) {to.push(snapshot());apply(from.pop());}
@@ -312,9 +422,15 @@ $("redo").onclick=()=>historyStep(future,past);
 function clipAction(fn) {
   if(!selected) return;
   change(next=>{
-    const result=fn(project,[selected],beats(now()));
+    const result=fn(project,selectedIds,beats(now()));
+    if(fn===C.splitClips) {
+      const ends=new Map(project.tracks.flatMap(t=>t.clips.map(c=>[c.id,c.trimEnd])));
+      for(const track of result.project.tracks)for(const c of track.clips) {
+        if(c.takes && ends.has(c.id) && c.trimEnd!==ends.get(c.id))delete c.takes.restoreEnd;
+      }
+    }
     next.tracks=result.project.tracks;
-    next.selected=result.created?.[0] || null;
+    next.selectedIds=result.created || [];
   });
 }
 $("cut").onclick=()=>clipAction(C.splitClips);
@@ -330,10 +446,71 @@ $("newTrack").onclick=()=>{
     const track=newTrack(next.tracks.length);
     next.tracks.push(track);
     next.activeTrack=track.id;
-    next.selected=null;
+    next.selectedIds=[];
   });
   main.scrollTop=main.scrollHeight;
 };
+// Keep live track objects attached to their playing voices during a reorder.
+function moveTrack(id,to){
+  const tracks=project.tracks,from=tracks.findIndex(t=>t.id===id);
+  if(busy || gesture || from<0 || from===to || to<0 || to>=tracks.length)return;
+  rememberEdit();
+  tracks.splice(to,0,tracks.splice(from,1)[0]);
+  render();
+  markDirty();
+  $(id).scrollIntoView({block:"nearest",inline:"nearest"});
+}
+function renameTrack(id){
+  const t=project.tracks.find(t=>t.id===id);
+  if(!t || busy || gesture)return;
+  const name=$(id).querySelector(".name");
+  if(!name)return;
+  const edit=document.createElement("input");
+  edit.className="track-edit";
+  edit.setAttribute("aria-label","Nombre de pista");
+  edit.maxLength=200;
+  edit.value=t.name;
+  name.hidden=true;
+  name.after(edit);
+  edit.onkeydown=e=>{
+    e.stopPropagation();
+    if(e.key==="Escape")edit.value=t.name;
+    if(!e.isComposing && ["Escape","Enter"].includes(e.key)){e.preventDefault();edit.blur();}
+  };
+  edit.onblur=()=>{
+    const value=edit.value.trim();
+    edit.remove();
+    name.hidden=false;
+    if(!value || value===t.name || !name.isConnected)return;
+    rememberEdit();
+    t.name=value;
+    labelTrack(name,t);
+    recordHint();
+    markDirty();
+  };
+  edit.focus();
+  edit.select();
+}
+function labelTrack(name,t){
+  name.textContent=t.name;
+  name.title=t.name+" · Arrastra para mover · Doble clic para renombrar";
+  name.setAttribute("aria-label","Seleccionar pista "+t.name);
+}
+function trackTarget(g){
+  const rows=$("rows"),h=g.row.offsetHeight;
+  // Follow the centre of the dragged row even when grabbed near its top.
+  const delta=g.yNow-g.y+main.scrollTop-g.top;
+  g.to=C.clamp(g.index+Math.round(delta/h),0,rows.childElementCount-1);
+  const slot=g.to>g.index?g.to+1:g.to;
+  g.marker.style.top=rows.offsetTop+slot*h+"px";
+  g.marker.hidden=g.to===g.index;
+}
+function scrollTracks(g){
+  const rect=main.getBoundingClientRect();
+  const dy=g.yNow<rect.top+$("scale").offsetHeight+24?-9:g.yNow>rect.bottom-24?9:0;
+  if(dy){main.scrollTop+=dy;trackTarget(g);}
+  g.frame=requestAnimationFrame(()=>scrollTracks(g));
+}
 function rowFor(t,index) {
   const row=document.createElement("div");
   row.className="row";
@@ -342,9 +519,13 @@ function rowFor(t,index) {
   row.style.setProperty("--c",t.color);
   row.innerHTML='<div class="side"><div class="title"><button class="name" type="button" aria-pressed="false"></button><button class="remove-track" title="Quitar pista (⌘Z para recuperar)">×</button></div><div class="tools"><button title="Silenciar">M</button><button title="Solo">S</button><input type="range" aria-label="Volumen" min="0" max="1" step=".01"></div></div>';
   const name=row.querySelector(".name");
-  name.textContent=t.name;
-  name.title=t.name+" · Seleccionar o deseleccionar pista";
-  name.setAttribute("aria-label","Seleccionar pista "+t.name);
+  labelTrack(name,t);
+  name.ondblclick=()=>{if(!busy && !gesture){select(null,t.id);renameTrack(t.id);}};
+  name.onpointerdown=e=>{
+    if(busy || gesture || e.button!==0 || project.tracks.length<2)return;
+    gesture={row,index,id:e.pointerId,y:e.clientY,top:main.scrollTop};
+    name.setPointerCapture(e.pointerId);
+  };
   row.querySelector(".side").onclick=e=>{
     if(gesture || busy || (e.target.closest("button,input") && !e.target.closest(".name")))return;
     select(null,activeTrack===t.id ? null : t.id);
@@ -354,8 +535,8 @@ function rowFor(t,index) {
     const prop=i?"solo":"mute";
     button.setAttribute("aria-pressed",t[prop]);
     button.onclick=()=>{
-      past.push(snapshot()); if(past.length>80) past.shift(); future.length=0;
-      $("undo").disabled=false; $("redo").disabled=true;
+      if(busy || gesture)return;
+      rememberEdit();
       t[prop]=!t[prop];
       markDirty();
       button.setAttribute("aria-pressed",t[prop]);
@@ -364,81 +545,193 @@ function rowFor(t,index) {
   });
   const slider=row.querySelector("input");
   slider.value=t.gain;
-  slider.oninput=()=>{t.gain=+slider.value; levels();markDirty();};
+  let adjusting=false;
+  slider.oninput=()=>{
+    if(busy || gesture){slider.value=t.gain;return;}
+    if(!adjusting)rememberEdit();
+    adjusting=true;
+    t.gain=+slider.value;
+    levels();
+    markDirty();
+  };
+  slider.onchange=slider.onblur=()=>{adjusting=false;};
+  const balance=document.createElement("div");
+  balance.className="balance";
+  balance.innerHTML='<span>Pan</span><input type="range" aria-label="Paneo" min="-100" max="100" step="1"><span></span>';
+  const pan=balance.querySelector("input");
+  pan.value=Math.round((t.pan||0)*100);
+  const showPan=()=>{
+    const value=+pan.value;
+    balance.lastChild.textContent=value?(value<0?"L":"R")+Math.abs(value):"C";
+    pan.title="Paneo · Doble clic para centrar";
+  };
+  showPan();
+  pan.oninput=()=>{
+    if(busy||gesture){pan.value=(t.pan||0)*100;return;}
+    if(!adjusting)rememberEdit();
+    adjusting=true;
+    t.pan=+pan.value/100;
+    showPan();
+    levels();
+    markDirty();
+  };
+  pan.onchange=pan.onblur=slider.onchange;
+  pan.ondblclick=()=>{pan.value=0;pan.oninput();pan.onchange();};
+  row.querySelector(".side").append(balance);
   for(const c of t.clips) {
     const el=document.createElement("div");
     el.className="clip"; el.id=c.id;
     el.innerHTML='<div></div><canvas></canvas><i data-edge="start"></i><i data-edge="end"></i>';
-    el.querySelector("div").textContent=c.name;
+    const header=el.querySelector("div");
+    if(c.takes){
+      el.classList.add("multi-take");
+      header.append(takeControl(t,c));
+    }
+    const label=document.createElement("span");
+    label.className="clip-name";
+    label.textContent=c.name;
+    header.append(label);
     el.title=c.name+" · "+seconds(c.start).toFixed(3)+" s";
     row.append(el);
   }
   $("rows").append(row);
 }
 main.onpointerdown=e=>{
-  if(e.button!==0 || busy || gesture || e.target.closest(".side,button") || e.clientX<side()) return;
+  if(e.button!==0 || busy || gesture || e.target.closest(".side,button,.take-control") || e.clientX<side()) return;
   const el=e.target.closest(".clip"), ruler=e.target.closest("#ticks");
   const row=e.target.closest(".row"), index=Number(row?.dataset.index);
   const clip=el && project.tracks[index].clips.find(c=>c.id===el.id);
-  if(el) select(el.id);
+  const prior={ids:selectedIds,track:activeTrack};
+  if(el && !e.target.dataset.edge && selectedIds.includes(el.id))
+    selectMany([...selectedIds.filter(id=>id!==el.id),el.id]);
+  else if(el) select(el.id);
   else if(!ruler) select(null,row?.id ?? null);
-  if(!duration)return;
-  gesture={x:e.clientX,y:e.clientY,id:e.pointerId,el,index,clip,ruler,edge:e.target.dataset.edge,
+  if(!duration&&!ruler)return;
+  gesture={prior,top:main.scrollTop,x:e.clientX,y:e.clientY,id:e.pointerId,el,index,clip,ruler,edge:e.target.dataset.edge,
     moveRange:e.target.closest("#range") && !e.shiftKey, at:timeAt(e),scroll:main.scrollLeft};
+  if(clip) {
+    const group=new Set(selectedIds);
+    const members=project.tracks.flatMap((t,i)=>t.clips.filter(c=>group.has(c.id))
+      .map(c=>({el:$(c.id),index:i,start:seconds(c.start)})));
+    gesture.members=members;
+    gesture.first=Math.min(...members.map(m=>m.start));
+    gesture.minShift=-Math.min(...members.map(m=>m.index));
+    gesture.maxShift=project.tracks.length-1-Math.max(...members.map(m=>m.index));
+  }
   main.setPointerCapture(e.pointerId);
   e.preventDefault();
 };
+function marquee(g,e) {
+  const sheet=$("sheet"), bounds=sheet.getBoundingClientRect();
+  if(!g.box) {
+    g.box=document.createElement("div");
+    g.box.className="marquee";
+    g.boxes=Array.from(sheet.querySelectorAll(".clip"),el=>{
+      const r=el.getBoundingClientRect();
+      return {id:el.id,left:r.left-bounds.left,right:r.right-bounds.left,
+        top:r.top-bounds.top,bottom:r.bottom-bounds.top};
+    });
+    sheet.append(g.box);
+  }
+  const x=g.x-bounds.left+g.scroll-main.scrollLeft, y=g.y-bounds.top+g.top-main.scrollTop;
+  const endX=C.clamp(e.clientX-bounds.left,main.scrollLeft+side(),bounds.width);
+  const endY=C.clamp(e.clientY-bounds.top,main.scrollTop+$("scale").offsetHeight,bounds.height);
+  const left=Math.min(x,endX),top=Math.min(y,endY),right=Math.max(x,endX),bottom=Math.max(y,endY);
+  Object.assign(g.box.style,{left:left+"px",top:top+"px",width:right-left+"px",height:bottom-top+"px"});
+  const hits=g.boxes.filter(r=>r.right>=left && r.left<=right && r.bottom>=top && r.top<=bottom);
+  if(hits.length===selectedIds.length && hits.every((r,i)=>r.id===selectedIds[i]))return;
+  selectMany(hits.map(r=>r.id),project.tracks[g.index]?.id ?? null);
+}
 main.onpointermove=e=>{
   const g=gesture;
   if(!g || e.pointerId!==g.id) return;
+  if(g.pass)return;
+  if(g.row){
+    if(!g.marker){
+      if(Math.abs(e.clientY-g.y)<5)return;
+      g.marker=document.createElement("div");
+      g.marker.className="track-drop";
+      $("sheet").append(g.marker);
+      g.row.classList.add("moving-track");
+      main.setPointerCapture(g.id);
+      g.frame=requestAnimationFrame(()=>scrollTracks(g));
+    }
+    g.yNow=e.clientY;
+    trackTarget(g);
+    return;
+  }
   if(!g.drag && Math.hypot(e.clientX-g.x,e.clientY-g.y)<4) return;
   g.drag=true;
   const delta=(e.clientX-g.x+main.scrollLeft-g.scroll)/scale;
-  if(g.ruler && duration>=.05) {
-    const t=C.clamp(timeAt(e),0,duration);
-    let start=Math.min(g.at,t),end=Math.min(duration,Math.max(g.at,t));
+  if(g.ruler) {
+    const limit=Math.max(duration||30,loop?.end||0,.05);
+    const t=C.clamp(timeAt(e),0,limit);
+    let start=Math.min(g.at,t),end=Math.min(limit,Math.max(g.at,t));
     if(g.edge==="start") {start=Math.min(t,loop.end-.05); end=loop.end;}
     else if(g.edge==="end") {end=Math.max(t,loop.start+.05);start=loop.start;}
     else if(g.moveRange) {
-      const d=C.clamp(delta,-loop.start,duration-loop.end);
+      const d=C.clamp(delta,-loop.start,limit-loop.end);
       start=loop.start+d;end=loop.end+d;
     }
-    start=C.clamp(start,0,duration-.05);
+    start=C.clamp(start,0,limit-.05);
     g.range={start,end:Math.max(start+.05,end)};
     paintRange(g.range);
+    return;
   }
-  if(!g.clip) return;
+  if(!g.clip) return marquee(g,e);
   const c=g.clip, begin=seconds(c.start), length=c.trimEnd-c.trimStart;
   let x=delta,dy=0;
   if(g.edge) {
     const left=g.edge==="start";
-    x=left?C.clamp(x,-Math.min(begin,c.trimStart),length-.01):
-      C.clamp(x,.01-length,assets.get(c.assetId).buffer.duration-c.trimEnd);
+    const [lo,hi]=takeBounds(c);
+    const minLength=Math.min(length,.01);
+    x=left?C.clamp(x,-Math.min(begin,c.trimStart-lo),length-minLength):
+      C.clamp(x,minLength-length,hi-c.trimEnd);
     g.el.style.width=Math.max(3,(length+(left?-x:x))*scale)+"px";
     g.delta=x;
     if(!left)x=0;
   } else {
     const h=$(project.tracks[g.index].id).offsetHeight;
     const target=Math.floor((e.clientY-$("rows").getBoundingClientRect().top)/h);
-    g.shift=C.clamp(target,0,project.tracks.length-1)-g.index;
+    g.shift=C.clamp(target-g.index,g.minShift,g.maxShift);
     dy=g.shift*h;
-    g.delta=x=Math.max(-begin,x);
+    g.delta=x=Math.max(-g.first,x);
   }
-  g.el.classList.add("drag");
-  g.el.style.transform="translate("+x*scale+"px,"+dy+"px)";
+  for(const {el} of g.members) {
+    el.classList.add("drag");
+    el.style.transform="translate("+x*scale+"px,"+dy+"px)";
+  }
 };
-function cancelDrag(){
+function cancelDrag(commit=false){
   const g=gesture;
   gesture=null;
+  if(g?.pass){g.pass.querySelector("i").hidden=true;return;}
+  if(g?.row){
+    if(!commit)main.scrollTop=g.top;
+    cancelAnimationFrame(g.frame);
+    g.marker?.remove();
+    g.row.classList.remove("moving-track");
+    if(main.hasPointerCapture(g.id))main.releasePointerCapture(g.id);
+    return;
+  }
   if(g) main.releasePointerCapture(g.id);
-  if(g?.el){g.el.classList.remove("drag");g.el.style.transform="";}
+  g?.box?.remove();
+  for(const {el} of g?.members || []) {el.classList.remove("drag");el.style.transform="";}
+  if(g && !commit)selectMany(g.prior.ids,g.prior.track);
   layout();
 }
-main.onpointercancel=cancelDrag;
+main.onpointercancel=()=>cancelDrag();
+window.addEventListener("blur",()=>{if(gesture)cancelDrag();});
 main.onpointerup=e=>{
   const g=gesture;
   if(!g || e.pointerId!==g.id) return;
-  cancelDrag();
+  cancelDrag(true);
+  if(g.row){
+    if(g.marker)moveTrack(g.row.id,g.to);
+    return;
+  }
+  if(g.box)return;
+  if(!g.drag && g.clip)select(g.clip.id);
   if(g.range) return setLoop(g.range,true,g.range.start);
   if(!g.drag || !g.clip) {
     const at=Math.min(timeAt(e),duration);
@@ -448,14 +741,17 @@ main.onpointerup=e=>{
   }
   change(next=>{
     if(!g.edge) {
-      next.tracks=C.moveClips(project,[g.clip.id],beats(g.delta),g.shift).project.tracks;
+      next.tracks=C.moveClips(project,selectedIds,beats(g.delta),g.shift).project.tracks;
       return;
     }
     const clip=next.tracks[g.index].clips.find(c=>c.id===g.clip.id);
     if(g.edge==="start") {
       clip.start=Math.max(0,clip.start+beats(g.delta));
       clip.trimStart=Math.max(0,clip.trimStart+g.delta);
-    } else clip.trimEnd+=g.delta;
+    } else {
+      clip.trimEnd+=g.delta;
+      if(clip.takes)delete clip.takes.restoreEnd;
+    }
   });
 };
 async function load(files,target) {
@@ -464,7 +760,7 @@ async function load(files,target) {
   $("add").disabled=true;
   const failed=[],loaded=[];
   try {
-    ctx ||=new AudioContext();
+    await ensureAudio();
     for(const file of files) {
       notify("Abriendo "+file.name,true);
       try {
@@ -485,7 +781,7 @@ async function load(files,target) {
         t.name=asset.name.replace(/\.[^.]+$/,"")||asset.name;
         const clip={id:C.uid(),assetId:asset.id,name:asset.name,start:0,trimStart:0,trimEnd:asset.buffer.duration};
         t.clips.push(clip);
-        next.selected=clip.id;
+        next.selectedIds=[clip.id];
       }
       C.validate({...project,tracks:next.tracks});
       for(const a of loaded) assets.set(a.id,a);
@@ -521,24 +817,43 @@ function recordMode(active) {
     el.inert=active;
   const button=$("record");
   button.setAttribute("aria-pressed",active);
-  button.title=active?"Detener (R o espacio) · Esc para cancelar":"Grabar en pista nueva (R) · Usa auriculares";
+  if(active)button.title="Detener (R o espacio)";else recordHint();
   button.setAttribute("aria-label",active?"Detener grabación":"Grabar");
 }
+function recordHint(){
+  if(recording)return;
+  const t=project.tracks.find(track=>track.id===activeTrack);
+  const range=cycle?stamp(loop.start)+" – "+stamp(loop.end):"cursor";
+  $("destination").textContent=t?"● "+t.name+" · "+range:"Selecciona una pista";
+  $("destination").title=t?"Grabación en "+t.name+" · "+(cycle?loop.start.toFixed(3)+" – "+loop.end.toFixed(3)+" s":range):"";
+  $("record").title=t?"Grabar en "+t.name+(cycle?" · Bucle":" · Desde el cursor")+" (R)":"Selecciona una pista para grabar (R)";
+}
 function liveRow(take) {
-  const row=document.createElement("div");
-  row.id="live";row.className="row";
-  row.innerHTML='<div class="side"><span>● Grabando</span><meter aria-label="Nivel de entrada" min="0" max="1" high=".95" optimum=".5"></meter></div><canvas></canvas>';
-  $("rows").append(row);
-  $("empty").hidden=true;
+  const row=$(take.trackId), sidePanel=row.querySelector(".side");
+  row.classList.add("record-target");
+  const status=document.createElement("div");
+  status.id="live";
+  status.innerHTML='<span>● Grabando</span><meter aria-label="Nivel de entrada" min="0" max="1" high=".95" optimum=".5"></meter>';
+  sidePanel.append(status);
+  const canvas=document.createElement("canvas"), meter=status.querySelector("meter");
+  canvas.className="live-wave";
+  row.append(canvas);
   $("head").hidden=false;
-  main.scrollTop=main.scrollHeight;
-  const canvas=row.querySelector("canvas"), meter=row.querySelector("meter");
+  row.scrollIntoView({block:"nearest",inline:"nearest"});
   canvas.width=2048;canvas.height=100;
   const g=canvas.getContext("2d");
   let last=0;
   function frame(){
     if(recording!==take)return;
-    position=C.clamp(ctx.currentTime-anchor,take.at,take.end);
+    const elapsed=Math.max(0,ctx.currentTime-take.when);
+    const pass=take.period?Math.floor(elapsed/take.period):0;
+    position=take.at+Math.min(take.end-take.at,elapsed-pass*(take.period||0));
+    if(take.period && pass!==take.displayPass){
+      take.displayPass=pass;
+      status.querySelector("span").textContent="● Toma "+(pass+1);
+      $("info").textContent="● Toma "+(pass+1)+" · Espacio para terminar · Esc descarta solo la vuelta actual";
+      last=-1;
+    }
     if(position>(span||30)){span=Math.min(600,position+30);layout();}
     paintTime();
     const x=position*scale;
@@ -546,12 +861,12 @@ function liveRow(take) {
     meter.value=Math.sqrt(take.mic.level());
     canvas.style.left=side()+take.at*scale+"px";
     canvas.style.width=Math.max(3,(position-take.at)*scale)+"px";
-    const peaks=take.envelope;
+    const peaks=take.envelopePass===pass?take.envelope:[];
     if(last!==peaks.length){
       last=peaks.length;
       g.clearRect(0,0,canvas.width,100);
       g.fillStyle="#ff8293";
-      const dx=canvas.width/last;
+      const dx=canvas.width/Math.max(1,last);
       for(let i=0;i<last;i++){
         const h=Math.max(1,peaks[i]*49);
         g.fillRect(i*dx,50-h,Math.ceil(dx),2*h);
@@ -561,69 +876,175 @@ function liveRow(take) {
   }
   frame();
 }
+// Intersect a clip with a time window without modifying its source.
+// Previous audio is stored relative to the punch point, so it follows moves.
+function sliceForPunch(c,from,to,shift=0) {
+  const start=seconds(c.start), end=start+(c.trimEnd-c.trimStart);
+  const a=Math.max(start,from), b=Math.min(end,to);
+  if(b-a<.001)return null;
+  const part=C.copy(c);
+  part.id=C.uid();
+  part.start=beats(Math.max(0,a+shift));
+  part.trimStart=c.trimStart+(a-start);
+  part.trimEnd=c.trimEnd-(end-b);
+  if(c.fadeIn)part.fadeInOffset=Math.min(c.fadeIn,(c.fadeInOffset||0)+(a-start));
+  if(c.fadeOut)part.fadeOutOffset=Math.min(c.fadeOut,(c.fadeOutOffset||0)+(end-b));
+  if(part.takes && b<end)delete part.takes.restoreEnd;
+  return part;
+}
+function punch(track,clip) {
+  const a=seconds(clip.start),b=a+(clip.trimEnd-clip.trimStart);
+  const keep=[],previous=[];
+  for(const old of track.clips){
+    const middle=sliceForPunch(old,a,b,-a);
+    if(!middle){keep.push(old);continue;}
+    previous.push(middle);
+    const left=sliceForPunch(old,0,a),right=sliceForPunch(old,b,Infinity);
+    if(left)keep.push(left);
+    if(right)keep.push(right);
+  }
+  if(previous.length)clip.previous=previous;
+  track.clips=[...keep,clip].sort((x,y)=>x.start-y.start);
+}
+const recoverAudio=document.createElement("button");
+recoverAudio.id="recoverAudio";
+recoverAudio.hidden=true;
+recoverAudio.textContent="Recuperar anterior";
+recoverAudio.title="Recuperar el audio que había en este tramo antes de grabar";
+$("actions").append(recoverAudio);
+recoverAudio.onclick=()=>change(next=>{
+  const t=next.tracks.find(t=>t.id===activeTrack);
+  const c=t.clips.find(x=>x.id===selected);
+  const a=c.trimStart-(c.takes?c.takes.index*c.takes.period:0);
+  const b=a+(c.trimEnd-c.trimStart);
+  const restored=c.previous.map(old=>sliceForPunch(old,a,b,seconds(c.start)-a)).filter(Boolean);
+  t.clips=t.clips.filter(x=>x.id!==selected).concat(restored).sort((x,y)=>x.start-y.start);
+  next.selectedIds=restored.slice(0,1).map(c=>c.id);
+});
 function insertTake(take,samples) {
   const buffer=ctx.createBuffer(1,samples.length,ctx.sampleRate);
   buffer.copyToChannel(samples,0);
   const id=C.uid(), name=take.name+".wav";
   const blob=new Blob([C.wav([samples],ctx.sampleRate)],{type:"audio/wav"});
-  const t=newTrack(project.tracks.length);
-  t.name=take.name;t.color="#ff7588";t.gain=1;
-  // In comparison mode the reference is soloed. Keep the new voice audible.
-  t.solo=project.tracks.some(track=>track.solo);
+  const t=project.tracks.find(track=>track.id===take.trackId);
   const clip={id:C.uid(),assetId:id,name,start:beats(take.at),trimStart:0,trimEnd:buffer.duration};
-  t.clips.push(clip);
+  if(take.period){
+    const whole=Math.floor(samples.length/take.passFrames);
+    const rest=samples.length-whole*take.passFrames;
+    // Do not select a stray tail when Space lands just after the wrap.
+    const partial=rest>=Math.min(.04*ctx.sampleRate,take.passFrames*.5);
+    const count=whole+Number(partial);
+    if(whole){
+      const index=whole-1;
+      clip.trimStart=index*take.period;
+      clip.trimEnd=whole*take.period;
+      if(count>1){
+        clip.takes={period:take.period,count,index,partial};
+        clip.name=t.name;
+      }
+    }
+  }
   assets.set(id,{id,name,blob,buffer,peaks:peaks(buffer)});
-  change(next=>{next.tracks.push(t);next.selected=clip.id;});
-  main.scrollTop=main.scrollHeight;
+  change(next=>{
+    punch(next.tracks.find(track=>track.id===take.trackId),clip);
+    next.selectedIds=[clip.id];
+  });
+  if(selected!==clip.id){render();return;}
+  $(take.trackId).scrollIntoView({block:"nearest",inline:"nearest"});
   const peak=Math.max(...assets.get(id).peaks);
   if(peak<.0001)notify("Toma silenciosa. Revisa la entrada del micrófono.");
   else if(peak>=.999)notify("Posible saturación. Baja la ganancia del micrófono.");
-  else notify(t.name+" · "+buffer.duration.toFixed(2)+" s · Espacio para escuchar");
+  else if(clip.takes)notify(clip.takes.count+" tomas · Activa la "+(clip.takes.index+1)+" · Espacio para escuchar");
+  else notify(t.name+" · "+(clip.trimEnd-clip.trimStart).toFixed(2)+" s · Espacio para escuchar");
 }
 async function toggleRecord(cancel=false) {
   if(recording){
-    if(cancel || !recording.started)recording.controller.abort();
-    else recording.mic.stop();
+    if(!recording.started || (cancel&&!recording.period))recording.controller.abort();
+    else {
+      recording.fullOnly=cancel;
+      recording.mic.stop();
+    }
     return;
   }
   if(cancel || busy || gesture)return;
-  if(project.tracks.length>=32)return notify("Necesitas una pista libre. El máximo es 32.");
+  $("clipPanel")?.hidePopover();
+  const target=project.tracks.find(t=>t.id===activeTrack);
+  if(!target)return notify(project.tracks.length?"Selecciona una pista para grabar.":"Crea una pista con ＋ Pista para grabar.");
   const at=cycle?loop.start:now(),end=cycle?loop.end:600;
-  if(end-at<.05)return notify("Elige un punto anterior al límite de 10 minutos.");
+  if(end-at<.04999)return notify("Elige un punto anterior al límite de 10 minutos.");
+  // Refuse before requesting the mic if a punch could exceed the core clip limit.
+  const startsInside=target.clips.filter(c=>seconds(c.start)<at && seconds(c.start)+c.trimEnd-c.trimStart>at).length;
+  if(target.clips.length+startsInside+1>128)return notify("Esta pista no tiene espacio para más clips.");
   let n=1;
-  while(project.tracks.some(t=>t.name==="Toma "+n))n++;
-  const take={at,end,name:"Toma "+n,controller:new AbortController(),envelope:[]};
+  const names=new Set([...assets.values()].map(a=>a.name));
+  while(names.has("Toma "+n+".wav"))n++;
+  const take={trackId:target.id,at,end,name:"Toma "+n,controller:new AbortController(),envelope:[]};
   const {signal}=take.controller;
   recording=take;
   busy=true;
   stop(at);
+  closePasses();
   recordMode(true);
   $("info").textContent="Esperando el micrófono · Esc para cancelar";
   notify("Usa auriculares para que la base no entre por el micrófono.",true);
   let samples,error;
   try{
-    ctx ||= new AudioContext();
+    if(!ctx || routing)await ensureAudio();
     const resume=ctx.resume();
-    take.mic=await StudioCapture.prepare(ctx,signal);
+    take.mic=await StudioCapture.prepare(ctx,signal,audioPrefs.input);
     await resume;
     signal.throwIfAborted();
-    const when=ctx.currentTime+.08;
+    // Render once and loop in the audio engine. No timers, microphone restarts
+    // or accumulated rounding error at the boundary, even in background tabs.
+    const backing=cycle?await renderAudio(project,{start:at,end},ctx.sampleRate,take.trackId):null;
+    signal.throwIfAborted();
+    const when=Math.ceil((ctx.currentTime+.10)*ctx.sampleRate)/ctx.sampleRate;
+    take.when=when;
+    take.envelopePass=0;
+    take.captured=0;
     anchor=when-at;
-    schedule(at,end,when);
-    $("info").textContent="● "+take.name+(cycle?" · Una vuelta":"")+" · Espacio para terminar · Esc para cancelar";
+    if(backing){
+      take.passFrames=backing.length;
+      take.period=take.passFrames/ctx.sampleRate;
+      const source=ctx.createBufferSource();
+      source.buffer=backing;
+      source.loop=true;
+      source.connect(listenBus());
+      take.backing=source;
+      source.start(when);
+      source.stop(when+600);
+    }else schedule(at,end,when,take.trackId);
+    $("info").textContent="● "+take.name+" · Espacio para terminar · Esc para cancelar";
     notify("");
     liveRow(take);
     take.started=true;
-    const frames=Math.floor((end-at)*ctx.sampleRate);
+    const frames=cycle?600*ctx.sampleRate:Math.floor((end-at)*ctx.sampleRate);
     samples=await take.mic.start(when,frames/ctx.sampleRate,chunk=>{
-      let peak=0;
-      for(const v of chunk)peak=Math.max(peak,Math.abs(v));
-      take.envelope.push(peak);
+      // A worklet chunk can straddle a wrap. Split the preview at exactly
+      // the same sample as the saved take, even for very short cycles.
+      let offset=0;
+      while(offset<chunk.length){
+        const pass=Math.floor(take.captured/(take.passFrames||frames));
+        if(pass!==take.envelopePass){
+          take.envelopePass=pass;
+          take.envelope=[];
+        }
+        const n=Math.min(chunk.length-offset,take.passFrames?take.passFrames-take.captured%take.passFrames:chunk.length);
+        let peak=0;
+        for(let i=0;i<n;i++)peak=Math.max(peak,Math.abs(chunk[offset+i]));
+        take.envelope.push(peak);
+        take.captured+=n;offset+=n;
+      }
     });
     if(samples.length>frames)samples=samples.subarray(0,frames);
+    if(take.fullOnly) {
+      samples=samples.subarray(0,Math.floor(samples.length/take.passFrames)*take.passFrames);
+      if(!samples.length)error=new DOMException("Cancelada","AbortError");
+    }
   }catch(e){error=e;}
   finally{
     cancelAnimationFrame(take.frame);
+    if(take.backing){take.backing.stop();take.backing.disconnect();}
     take.mic?.dispose();
     stop(at);
     recording=null;
@@ -637,6 +1058,7 @@ async function toggleRecord(cancel=false) {
   render();
   const messages={
     NotAllowedError:"Permite el micrófono en los ajustes del sitio y de macOS.",
+    OverconstrainedError:"Revisa la entrada en Ajustes de audio. El micrófono elegido no está disponible.",
     NotFoundError:"No se encontró un micrófono.",
     NotReadableError:"No se pudo abrir el micrófono. Revisa el dispositivo de entrada.",
     AbortError:"Grabación cancelada."
@@ -645,3 +1067,488 @@ async function toggleRecord(cancel=false) {
 }
 $("record").onclick=()=>toggleRecord();
 window.addEventListener("pagehide",()=>recording?.controller.abort());
+
+// All passes reference one lossless recording. Comping a split only changes
+// that fragment's source offset, never the neighboring region or its timing.
+function validateTakes(clip,duration) {
+  const {period,count,index,partial,restoreEnd}=clip.takes;
+  if(!Number.isFinite(period)||period<.049||!Number.isInteger(count)||count<2||
+     !Number.isInteger(index)||index<0||index>=count||typeof partial!=="boolean"||
+     (count-Number(partial))*period>duration+.001||(count-1)*period>=duration||
+     clip.trimStart<index*period-.001||clip.trimEnd>(index+1)*period+.001||
+     (restoreEnd!==undefined&&(!Number.isFinite(restoreEnd)||restoreEnd<0||restoreEnd>period+.001)))
+    throw Error("Carpeta de tomas inválida.");
+}
+function takeBounds(c,index=c.takes?.index){
+  const duration=assets.get(c.assetId).buffer.duration;
+  if(!c.takes)return [0,duration];
+  const p=c.takes.period;
+  return [index*p, Math.min((index+1)*p,duration)];
+}
+function takeLabel(c,i){
+  const t=c.takes;
+  return "Toma "+(i+1)+" / "+t.count+(t.partial&&i===t.count-1?" · parcial":"");
+}
+function takeControl(track,c){
+  const picker=document.createElement("span");
+  picker.className="take-control";
+  picker.innerHTML='<button title="Toma anterior" aria-label="Toma anterior">‹</button><select aria-label="Elegir toma"></select><button title="Toma siguiente" aria-label="Toma siguiente">›</button>';
+  picker.dataset.clip=c.id;
+  const {index,count,period}=c.takes;
+  const offset=Math.max(0,c.trimStart-index*period);
+  const finish=c.takes.restoreEnd??(c.trimEnd-index*period);
+  const [prev,menu,next]=picker.children;
+  const available=i=>{
+    if(i<0||i>=count)return false;
+    const [a,b]=takeBounds(c,i);
+    return b-a-offset>=.001;
+  };
+  function choose(i){
+    if(i===index||!available(i))return;
+    change(state=>{
+      const target=state.tracks.find(t=>t.id===track.id).clips.find(x=>x.id===c.id);
+      const [a,b]=takeBounds(c,i);
+      target.trimStart=a+offset;
+      target.trimEnd=Math.min(b,a+finish);
+      target.takes.index=i;
+      if(a+finish>b+.000001)target.takes.restoreEnd=finish;
+      else delete target.takes.restoreEnd;
+      state.selectedIds=[c.id];
+    });
+  }
+  const options=document.createDocumentFragment();
+  for(let i=0;i<count;i++){
+    const option=new Option(takeLabel(c,i),String(i));
+    option.disabled=!available(i);
+    options.append(option);
+  }
+  menu.append(options);
+  const badge=document.createElement("span");
+  badge.className="take-label";
+  badge.setAttribute("aria-hidden","true");
+  badge.dataset.short=(index+1)+"/"+count;
+  badge.textContent=takeLabel(c,index);
+  picker.append(badge);
+  picker.onpointerdown=()=>select(c.id);
+  menu.value=String(index);
+  menu.title=takeLabel(c,index);
+  menu.onchange=()=>choose(Number(menu.value));
+  prev.disabled=!available(index-1);
+  next.disabled=!available(index+1);
+  prev.onclick=()=>choose(index-1);
+  next.onclick=()=>choose(index+1);
+  return picker;
+}
+
+// Audio preferences stay on this browser. Offline renders bypass the listen bus.
+const audioPrefs={input:"",output:"",volume:100};
+const audioKey="simple-daw.audio.v1";
+try {
+  const saved=JSON.parse(localStorage.getItem(audioKey));
+  for(const k of ["input","output"])if(typeof saved?.[k]==="string")audioPrefs[k]=saved[k];
+  if(Number.isFinite(saved?.volume))audioPrefs.volume=C.clamp(saved.volume,0,100);
+} catch {}
+function saveAudioPrefs(){
+  try {localStorage.setItem(audioKey,JSON.stringify(audioPrefs));}
+  catch { $("audioMessage").textContent="Los ajustes solo durarán esta sesión."; }
+}
+let monitorGain, routing;
+function listenBus(){
+  if(!monitorGain){
+    monitorGain=ctx.createGain();
+    monitorGain.gain.value=audioPrefs.volume/100;
+    monitorGain.connect(ctx.destination);
+  }
+  return monitorGain;
+}
+async function ensureAudio(){
+  if(!ctx){
+    ctx=new AudioContext();
+    if(audioPrefs.output){
+      routing=Promise.resolve().then(()=>ctx.setSinkId(audioPrefs.output)).catch(()=>{
+        audioPrefs.output="";
+        saveAudioPrefs();
+        notify("Salida guardada no disponible. Se usará la del sistema.");
+      }).finally(()=>{routing=null;});
+    }
+  }
+  await routing;
+}
+
+if($("audioSettings")) {
+  const dialog=$("audioSettings"), devices=navigator.mediaDevices;
+  const input=$("audioInput"), output=$("audioOutput"), message=$("audioMessage");
+  const volume=$("listenVolume"), test=$("testInput");
+  let controller, probe, frame, tone, revision=0;
+  const hint=$("inputHint").textContent;
+  function engineInfo(){
+    const ms=Math.round((ctx.outputLatency||0)*1000);
+    $("engineInfo").textContent=(ctx.sampleRate/1000)+" kHz · Entrada mono"+(ms?" · Salida ≈ "+ms+" ms":"");
+  }
+  function options(select,list,kind,value){
+    const available=list.filter(d=>d.kind===kind && d.deviceId);
+    const system=available.find(d=>d.deviceId==="default");
+    select.replaceChildren(new Option(system?.label || "Predeterminada del sistema",""));
+    for(const d of available)if(d.deviceId!=="default")
+      select.add(new Option(d.label || "Dispositivo "+select.length,d.deviceId));
+    select.value=value;
+    if(select.selectedIndex<0){
+      select.add(new Option("Dispositivo guardado · Sin acceso o desconectado",value));
+      select.value=value;
+    }
+  }
+  async function refresh(){
+    if(!dialog.open)return;
+    const id=++revision;
+    let list=[];
+    try {list=await devices.enumerateDevices();}
+    catch {message.textContent="El navegador no pudo listar los dispositivos de audio.";}
+    if(id!==revision || !dialog.open)return;
+    options(input,list,"audioinput",audioPrefs.input);
+    options(output,list,"audiooutput",audioPrefs.output);
+    $("inputHint").textContent=list.some(d=>d.kind==="audioinput" && d.label)
+      ?"La prueba mide la señal sin grabar. Evita llegar a 0 dB.":hint;
+    output.disabled=!ctx.setSinkId || $("testOutput").disabled;
+    if(output.disabled)$("outputHint").textContent="Elige la salida en los ajustes del sistema. El volumen solo afecta a la escucha.";
+    engineInfo();
+  }
+  function stopProbe(){
+    controller?.abort();
+    controller=null;
+    probe?.dispose();
+    probe=null;
+    cancelAnimationFrame(frame);
+    $("inputPeak").value=-60;
+    $("peakValue").textContent="−∞ dB";
+    test.textContent="Probar entrada";
+  }
+  function measure(){
+    const db=20*Math.log10(probe.level());
+    $("inputPeak").value=Math.max(-60,db);
+    $("peakValue").textContent=(db < -60 ? "−∞" : db.toFixed(1))+" dB";
+    frame=requestAnimationFrame(measure);
+  }
+  test.onclick=async()=>{
+    if(controller)return stopProbe();
+    message.textContent="";
+    controller=new AbortController();
+    const {signal}=controller;
+    test.textContent="Cancelar";
+    try {
+      await ctx.resume();
+      const mic=await StudioCapture.prepare(ctx,signal,audioPrefs.input);
+      if(signal.aborted){mic.dispose();return;}
+      probe=mic;
+      test.textContent="Detener prueba";
+      measure();
+      refresh();
+    } catch(error){
+      if(signal.aborted)return;
+      stopProbe();
+      message.textContent=error.name==="NotAllowedError"?"Permite el micrófono en el navegador y en macOS.":"No se pudo abrir la entrada. Prueba con la predeterminada del sistema.";
+    }
+  };
+  input.onchange=()=>{
+    stopProbe();
+    message.textContent="";
+    audioPrefs.input=input.value;
+    saveAudioPrefs();
+  };
+  output.onchange=async()=>{
+    const value=output.value;
+    output.disabled=$("testOutput").disabled=true;
+    message.textContent="";
+    try {
+      const pending=ctx.setSinkId(value);
+      routing=pending.catch(()=>{});
+      await pending;
+      audioPrefs.output=value;
+      saveAudioPrefs();
+      engineInfo();
+    } catch {
+      output.value=audioPrefs.output;
+      message.textContent="No se pudo cambiar la salida. Revisa el dispositivo y los permisos.";
+    } finally {
+      routing=null;
+      output.disabled=$("testOutput").disabled=false;
+    }
+  };
+  volume.oninput=()=>{
+    audioPrefs.volume=Number(volume.value);
+    $("listenValue").textContent=volume.value+" %";
+    listenBus().gain.setTargetAtTime(audioPrefs.volume/100,ctx.currentTime,.01);
+    saveAudioPrefs();
+  };
+  $("testOutput").onclick=async()=>{
+    message.textContent="";
+    try {
+      await ctx.resume();
+      if(!dialog.open)return;
+      tone?.stop();
+      tone=ctx.createOscillator();
+      const level=ctx.createGain(), t=ctx.currentTime;
+      tone.connect(level).connect(listenBus());
+      level.gain.setValueAtTime(0,t);
+      level.gain.linearRampToValueAtTime(.08,t+.025);
+      level.gain.exponentialRampToValueAtTime(.0001,t+.65);
+      tone.start(t);
+      tone.stop(t+.66);
+      engineInfo();
+    } catch {message.textContent="No se pudo reproducir el tono.";}
+  };
+  $("settings").onclick=async()=>{
+    if(busy || gesture)return;
+    await ensureAudio();
+    volume.value=audioPrefs.volume;
+    $("listenValue").textContent=volume.value+" %";
+    message.textContent="";
+    dialog.showModal();
+    refresh();
+  };
+  $("refreshAudio").onclick=refresh;
+  $("closeAudio").onclick=()=>dialog.close();
+  dialog.onclose=()=>{stopProbe();tone?.stop();tone=null;};
+  window.addEventListener("pagehide",stopProbe);
+  devices?.addEventListener("devicechange",refresh);
+  document.addEventListener("keydown",e=>{
+    if(dialog.open)e.stopImmediatePropagation();
+  },true);
+}
+
+if($("clipPanel")){
+  const panel=$("clipPanel"), keys=["gainDb","fadeIn","fadeOut"];
+  let clips=[],editing=null;
+  function display(key){
+    const input=$(key),v=+input.value;
+    input.nextElementSibling.textContent=key==="gainDb" ? (v>0?"+":"")+v+" dB"
+      : v>=1000 ? (v/1000).toFixed(2)+" s" : v+" ms";
+  }
+  function syncControls(){
+    const max=Math.min(10000,...clips.map(c=>Math.floor(1000*(c.trimEnd-c.trimStart))));
+    $("clipCount").textContent=clips.length===1?"Audio del clip":clips.length+" clips";
+    for(const key of keys){
+      const input=$(key);
+      const values=clips.map(c=>key==="gainDb"?c.gainDb||0:Math.round(1000*Math.max(0,(c[key]||0)-(c[key+"Offset"]||0))));
+      if(key!=="gainDb")input.max=Math.max(1,max);
+      input.value=values[0];
+      display(key);
+      if(values.some(v=>v!==values[0]))input.nextElementSibling.textContent="Varios";
+    }
+  }
+  panel.onbeforetoggle=e=>{
+    editing=null;
+    if(e.newState==="closed")return;
+    const ids=new Set(selectedIds);
+    clips=project.tracks.flatMap(t=>t.clips.filter(c=>ids.has(c.id)));
+    if(!clips.length || busy || gesture)return e.preventDefault();
+    syncControls();
+    panel.style.left=C.clamp($("clipAudio").getBoundingClientRect().left,8,Math.max(8,innerWidth-362))+"px";
+  };
+  function update(keysToSet,reset=false){
+    if(busy||gesture)return;
+    if(!editing)rememberEdit();
+    for(const c of clips)for(const key of keysToSet){
+      if(reset)delete c[key];
+      else c[key]=+$(key).value/(key==="gainDb"?1:1000);
+      if(key!=="gainDb")delete c[key+"Offset"];
+    }
+    for(const v of voices)if(clips.includes(v.clip)){
+      const when=Math.max(ctx.currentTime,v.at);
+      automateClip(v.region.gain,v.clip,when,v.offset+(when-v.at));
+    }
+    markDirty();
+  }
+  for(const key of keys){
+    const input=$(key);
+    input.oninput=()=>{
+      update([key]);
+      editing=key;
+      display(key);
+    };
+    input.onchange=input.onblur=()=>{if(editing){editing=null;layout();}};
+    input.ondblclick=()=>{input.value=0;input.oninput();input.onchange();};
+  }
+  $("resetClip").onclick=()=>{update(keys,true);syncControls();layout();};
+}
+
+$("heightMode").onclick=()=>{
+  if(busy||gesture)return;
+  const modes=["normal","compact","large"];
+  const i=(modes.indexOf(document.body.dataset.height||"normal")+1)%3;
+  document.body.dataset.height=modes[i];
+  $("heightMode").title="Altura de pistas · "+["Normal","Compacta","Ampliada"][i];
+  layout();
+  if(activeTrack)$(activeTrack).scrollIntoView({block:"nearest",inline:"nearest"});
+};
+let passObserver;
+function closePasses(){
+  passObserver?.disconnect();
+  $("passes").hidden=true;
+  $("passList").replaceChildren();
+  $("comparePasses").setAttribute("aria-expanded","false");
+}
+$("closePasses").onclick=closePasses;
+$("comparePasses").onclick=()=>{
+  if(gesture||busy)return;
+  if(!$("passes").hidden)return closePasses();
+  const c=project.tracks.find(t=>t.id===activeTrack)?.clips.find(c=>c.id===selected);
+  if(c?.takes)showPasses(c);
+};
+
+// Use the existing clip model so one swipe is one undoable edit, including
+// both cuts. A short final pass can only replace the audio it contains.
+function usePass(c,index,left,right){
+  if(index===c.takes.index || busy || gesture || selected!==c.id)return;
+  const length=c.trimEnd-c.trimStart,offset=c.trimStart-c.takes.index*c.takes.period;
+  const [a,b]=takeBounds(c,index);
+  if(left<.003)left=0;
+  if(length-right<.003 && b-a-offset>=length-.000001)right=length;
+  if(right-left<.003 || (length-right>0 && length-right<.003))
+    return notify("Elige una frase más larga o hasta el borde del clip.");
+  change(next=>{
+    let data=project,id=c.id;
+    if(right<length)data=C.splitClips(data,[id],c.start+beats(right)).project;
+    if(left>0){
+      const split=C.splitClips(data,[id],c.start+beats(left));
+      data=split.project;
+      id=split.created[0];
+    }
+    const track=(data===project?next.tracks:data.tracks).find(t=>t.id===activeTrack);
+    const piece=track.clips.find(x=>x.id===id);
+    piece.trimStart=Math.max(a,a+offset+left);
+    piece.trimEnd=Math.min(b,a+offset+right);
+    piece.takes.index=index;
+    if(right<length)delete piece.takes.restoreEnd;
+    const original=track.clips.find(x=>x.id===c.id);
+    if(original!==piece)delete original.takes.restoreEnd;
+    track.clips.sort((x,y)=>x.start-y.start);
+    next.tracks=next.tracks.map(t=>t.id===track.id?track:t);
+    next.selectedIds=[id];
+  });
+}
+function showPasses(c){
+  const panel=$("passes"),list=$("passList"),asset=assets.get(c.assetId);
+  const length=c.trimEnd-c.trimStart,offset=c.trimStart-c.takes.index*c.takes.period;
+  panel.hidden=false;
+  $("comparePasses").setAttribute("aria-expanded","true");
+  $("passTitle").textContent=c.name+" · "+length.toFixed(2)+" s";
+  const scroll=list.scrollTop;
+  passObserver?.disconnect();
+  list.replaceChildren();
+  // Only allocate waveform bitmaps for visible passes in long recordings.
+  passObserver=new IntersectionObserver(entries=>{
+    for(const entry of entries){
+      const canvas=entry.target;
+      if(entry.isIntersecting)canvas.paint();
+      else canvas.width=0;
+    }
+  },{root:list,rootMargin:"80px"});
+  for(let i=0;i<c.takes.count;i++){
+    const [a,b]=takeBounds(c,i),available=C.clamp(b-a-offset,0,length);
+    const row=document.createElement("div");
+    row.className="passRow"+(i===c.takes.index?" active":"");
+    row.innerHTML='<button></button><div class="passWave"><canvas></canvas><i hidden></i></div>';
+    const button=row.firstChild,wave=row.lastChild,canvas=wave.firstChild,mark=wave.lastChild;
+    button.textContent=(i===c.takes.index?"✓ ":"")+"Toma "+(i+1)+(available<length-.000001?" · parcial":"");
+    button.disabled=available<.003;
+    button.onclick=()=>usePass(c,i,0,available);
+    list.append(row);
+    canvas.style.width=100*available/length+"%";
+    if(button.disabled)continue;
+    const ratio=asset.peaks.length/asset.buffer.duration;
+    canvas.paint=()=>draw(canvas,asset.peaks.subarray(Math.floor((a+offset)*ratio),Math.ceil((a+offset+available)*ratio)),i===c.takes.index?"#b7a3ff":"#83869b");
+    passObserver.observe(canvas);
+    const time=e=>C.clamp((e.clientX-canvas.getBoundingClientRect().left)/canvas.getBoundingClientRect().width,0,1)*available;
+    canvas.onpointerdown=e=>{
+      if(busy||gesture||e.button!==0)return;
+      gesture={pass:wave,id:e.pointerId,start:time(e),x:e.clientX};
+      canvas.setPointerCapture(e.pointerId);
+    };
+    canvas.onpointermove=e=>{
+      if(gesture?.pass!==wave||gesture.id!==e.pointerId)return;
+      mark.hidden=false;
+      mark.style.left=100*Math.min(gesture.start,time(e))/length+"%";
+      mark.style.width=100*Math.abs(gesture.start-time(e))/length+"%";
+    };
+    canvas.onpointerup=e=>{
+      if(gesture?.pass!==wave||gesture.id!==e.pointerId)return;
+      const {start,x}=gesture,end=time(e);
+      cancelDrag();
+      if(Math.abs(x-e.clientX)<4)button.click();
+      else usePass(c,i,Math.min(start,end),Math.max(start,end));
+    };
+    canvas.onpointercancel=()=>cancelDrag();
+  }
+  list.scrollTop=scroll;
+}
+
+// Local agent entry point. The user auditions two aligned renders, then
+// explicitly accepts a single reversible change. The source asset stays intact.
+window.workspaceAgent=Object.freeze({
+  selection(){
+    const track=project.tracks.find(t=>t.id===activeTrack);
+    const clip=track?.clips.find(c=>c.id===selected);
+    if(!clip || selectedIds.length!==1)return null;
+    return {revision,track:track.name,id:clip.id,name:clip.name,start:seconds(clip.start),
+      duration:clip.trimEnd-clip.trimStart,voiceEdit:C.copy(clip.voiceEdit||{})};
+  },
+  async propose({id,revision:expected,lowCut=0,presenceDb=0,levelDb=0}){
+    if(busy||gesture||saving||document.querySelector("dialog[open]")||
+        !id||selected!==id||selectedIds.length!==1||expected!==revision)
+      throw Error("Selecciona un clip y comprueba su versión.");
+    const track=project.tracks.find(t=>t.id===activeTrack);
+    const clip=track.clips.find(c=>c.id===id);
+    const voiceEdit={lowCut,presenceDb,levelDb};
+    const variant=c=>C.validate({...project,tracks:[{...track,mute:false,solo:false,clips:[{...c,start:0}]}]});
+    const a=variant(clip),b=variant({...clip,voiceEdit});
+    const range={start:0,end:clip.trimEnd-clip.trimStart};
+    const dialog=$("review"),buttons=[$("dry"),$("wet")];
+    stop();
+    busy=true;
+    const nodes=[];
+    function finish(keep){
+      if(!dialog.open)return;
+      for(const {source,gain} of nodes){source.stop();source.disconnect();gain.disconnect();}
+      dialog.close();
+      busy=false;
+      if(keep && expected===revision && selected===id)change(next=>{
+        next.tracks.find(t=>t.id===track.id).clips.find(c=>c.id===id).voiceEdit=voiceEdit;
+      });
+    }
+    $("reviewClip").textContent=track.name+" · "+clip.name+" · "+range.end.toFixed(2)+" s";
+    $("rejectEdit").onclick=()=>finish(false);
+    const accept=()=>finish(true);
+    $("keepEdit").onclick=accept;
+    dialog.oncancel=e=>{e.preventDefault();finish(false);};
+    dialog.onkeydown=e=>e.stopPropagation();
+    for(const button of buttons){button.disabled=true;button.setAttribute("aria-pressed","false");}
+    $("keepEdit").disabled=true;
+    dialog.showModal();
+    try{
+      const buffers=await Promise.all([a,b].map(data=>renderAudio(data,range,ctx.sampleRate)));
+      if(!dialog.open || $("keepEdit").onclick!==accept)return false;
+      for(const [i,button] of buttons.entries()){
+        button.disabled=false;
+        button.onclick=()=>{
+          ctx.resume();
+          const when=ctx.currentTime;
+          if(!nodes.length)for(const buffer of buffers){
+            const source=ctx.createBufferSource(),gain=ctx.createGain();
+            source.buffer=buffer;
+            source.loop=true;
+            gain.gain.value=0;
+            source.connect(gain).connect(listenBus());
+            source.start(when+.025);
+            nodes.push({source,gain});
+          }
+          nodes.forEach(({gain},j)=>{
+            gain.gain.setTargetAtTime(i===j?1:0,when,.005);
+            buttons[j].setAttribute("aria-pressed",String(i===j));
+          });
+        };
+      }
+      $("keepEdit").disabled=false;
+      return true;
+    }catch(error){if($("keepEdit").onclick===accept)finish(false);throw error;}
+  }
+});

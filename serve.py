@@ -8,9 +8,12 @@ import http.server
 import json
 import os
 import re
+import shutil
 import stat
+import subprocess
 import sys
 import uuid
+import shared_sessions
 from new import create_project
 from datetime import datetime, timezone
 from urllib.parse import parse_qs, unquote, urlparse
@@ -25,9 +28,11 @@ MAX_AUDIO_BYTES = 80_000_000
 MAX_SESSION_BYTES = 4_000_000
 MAX_COMMAND_BYTES = 64_000
 MAX_COMMANDS_KEPT = 500
+MAX_EXPORT_WAV_BYTES = 112_000_000  # ten minutes of 44.1 kHz stereo 16-bit PCM plus header
+EXPORT_TIMEOUT_SECONDS = 120
 COMMAND_OPS = {"setTempo", "setMaster", "rename", "setLoop", "addTrack",
                "addRegion", "addNote", "setPattern", "moveClip", "resizeClip",
-               "trimClip", "setGain", "mute", "solo", "removeClip", "removeTrack",
+               "trimClip", "setGain", "setColor", "mute", "solo", "removeClip", "removeTrack",
                "duplicateClip", "select", "seek", "play", "stop", "zoom"}
 AUDIO_TYPES = {
     ".wav": "audio/wav", ".mp3": "audio/mpeg", ".m4a": "audio/mp4",
@@ -43,6 +48,21 @@ MELODY_ASSETS = {
     "tfjs-backend-wasm-threaded-simd.wasm": "application/wasm",
     "LICENSES.txt": "text/plain; charset=utf-8",
 }
+
+
+def find_ffmpeg():
+    return os.environ.get("SIMPLE_DAW_FFMPEG") or shutil.which("ffmpeg")
+
+
+def wav_to_mp3(ffmpeg, wav, title=""):
+    """Encode a WAV held in memory to 128 kbps MP3. Nothing touches disk or the network."""
+    command = [ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "wav", "-i", "pipe:0", "-vn",
+               "-codec:a", "libmp3lame", "-b:a", "128k", "-id3v2_version", "3"]
+    if title:
+        command += ["-metadata", "title=" + title]
+    done = subprocess.run(command + ["-f", "mp3", "pipe:1"], input=wav,
+                          capture_output=True, timeout=EXPORT_TIMEOUT_SECONDS)
+    return done.stdout if done.returncode == 0 else b""
 
 
 def audio_directory(create=False):
@@ -183,6 +203,8 @@ class H(http.server.SimpleHTTPRequestHandler):
         return {"commands": newer, "latest": rows[-1]["seq"] if rows else 0}
 
     def do_GET(self):
+        if shared_sessions.handle(self):
+            return
         if self._melody_asset():
             return
         path = urlparse(self.path).path.lstrip("/")
@@ -303,7 +325,32 @@ class H(http.server.SimpleHTTPRequestHandler):
         self.send_response(200)
         self.end_headers()
 
+    def _export_mp3(self, u):
+        origin = self.headers.get("Origin")
+        if origin and urlparse(origin).netloc != self.headers.get("Host"):
+            self._send_json(403, {"error": "Cross-origin exports are not allowed"})
+            return
+        ffmpeg = find_ffmpeg()
+        if not ffmpeg:
+            self._send_json(503, {"error": "MP3 export needs ffmpeg on the computer running serve.py (macOS: brew install ffmpeg)."})
+            return
+        body = self._read_body(limit=MAX_EXPORT_WAV_BYTES)
+        if body is None or body[:4] != b"RIFF" or body[8:12] != b"WAVE":
+            self._send_json(400, {"error": "Send one rendered WAV file to encode."})
+            return
+        title = re.sub(r"[\x00-\x1f\x7f]", "", parse_qs(u.query).get("title", [""])[0])[:120]
+        try:
+            mp3 = wav_to_mp3(ffmpeg, body, title)
+        except (OSError, subprocess.SubprocessError):
+            mp3 = b""
+        if not mp3:
+            self._send_json(500, {"error": "ffmpeg could not encode this mix. The WAV export is unaffected."})
+            return
+        self._send_bytes(200, mp3, "audio/mpeg")
+
     def do_POST(self):
+        if shared_sessions.handle(self):
+            return
         u = urlparse(self.path)
         path = u.path.lstrip("/")
         if path == "api/command":
@@ -329,6 +376,9 @@ class H(http.server.SimpleHTTPRequestHandler):
                 for row in rows[-MAX_COMMANDS_KEPT:]:
                     handle.write(json.dumps(row) + "\n")
             self._send_json(201, {"queued": entry})
+            return
+        if path == "api/export/mp3":
+            self._export_mp3(u)
             return
         if path == "midi_audio":
             origin = self.headers.get("Origin")

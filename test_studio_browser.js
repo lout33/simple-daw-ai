@@ -256,7 +256,7 @@
         if (i) assert(scheduled[i][1] >= scheduled[i - 2][1] + scheduled[i - 2][2] - .00001,
           "Playback windows repeat source audio.");
       }
-      click("stop"); click("export");
+      click("stop"); click("export-wav");
       await waitFor(() => !document.body.hasAttribute("aria-busy"));
       assert(captured && $("status").textContent.startsWith("WAV ready:"), "WAV export failed.");
       const view = new DataView(await captured.arrayBuffer());

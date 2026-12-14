@@ -8,9 +8,11 @@
 <script defer src="studio-capture.js"></script>
 <script defer src="workspace.js"></script>
 <script defer src="workspace-files.js"></script>
+<script defer src="workspace-projects.js"></script>
 <header>
-  <div class="brand"><svg viewBox="0 0 32 32"><path d="M3 14v4m6-10v16M15 3v26m6-19v12m6-9v6"/></svg><button id="projectMenu" popovertarget="menu" title="Archivo"><span id="projectName">Sin título</span>⌄</button></div>
+  <div class="brand"><button hidden id="browse" title="Proyectos (⌘O)" aria-label="Proyectos"><svg viewBox="0 0 24 24"><path d="M2 7V5h8l3 3h9v12H2zM2 10h20"/></svg></button><svg viewBox="0 0 32 32"><path d="M3 14v4m6-10v16M15 3v26m6-19v12m6-9v6"/></svg><button id="projectMenu" popovertarget="menu" title="Archivo"><span id="projectName">Sin título</span>⌄</button></div>
   <div popover id="menu">
+    <button hidden id="browseMenu">Mis proyectos…</button>
     <button id="newProject">Nuevo proyecto</button>
     <button id="openProject">Abrir carpeta de proyecto…</button>
     <button id="rename">Cambiar nombre…</button>
@@ -24,11 +26,12 @@
   <div class="transport">
     <button id="home" title="Volver al inicio (Inicio)" disabled><svg viewBox="0 0 24 24"><path d="M5 5v14"/><path fill="currentColor" d="M19 5 9 12l10 7Z"/></svg></button>
     <button id="play" title="Reproducir (Espacio)" disabled><svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M7 4 20 12 7 20Z"/><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg></button>
-    <button id="record" aria-pressed="false" aria-label="Grabar" title="Grabar en pista nueva (R) · Usa auriculares"><span></span></button>
+    <button id="record" aria-pressed="false" aria-label="Grabar" title="Grabar en la pista seleccionada (R)"><span></span></button>
     <button id="cycle" title="Bucle (C) · Arrastra en la regla para marcar un tramo" aria-pressed="false" disabled><svg viewBox="0 0 24 24"><path d="M3 12V9q0-3 3-3h14l-3-3m3 3-3 3M21 12v3q0 3-3 3H4l3 3m-3-3 3-3"/></svg></button>
-    <output id="clock">00:00.000</output>
+    <output id="clock">00:00.000</output><small id="destination"></small>
   </div>
   <div class="fileButtons">
+  <button id="settings" title="Ajustes de audio" aria-label="Ajustes de audio" aria-haspopup="dialog"><svg viewBox="0 0 24 24"><path d="M3 6h4m4 0h10M3 12h11m4 0h3M3 18h6m4 0h8"/><circle cx="9" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="11" cy="18" r="2"/></svg></button>
   <button id="save" title="Guardar proyecto (⌘S)">Guardar</button>
   <button id="export" title="Exportar mezcla WAV">Exportar</button>
   <button class="primary" id="add"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Importar audio</button></div>
@@ -46,10 +49,54 @@
     <span>o haz clic para elegir archivos</span>
   </button>
 </main>
+<section id="passes" hidden aria-label="Combinar tomas">
+  <div class="passTitle"><strong id="passTitle"></strong><span>Arrastra sobre una frase para usarla · Clic para elegir toda la toma</span><button id="closePasses" aria-label="Cerrar tomas">×</button></div>
+  <div id="passList"></div>
+</section>
 <footer>
   <span id="info">Sin guardar · Sesión temporal</span>
-  <div id="actions" hidden><button id="cut">Dividir · S</button><button id="copy">Duplicar · ⌘D</button><button id="remove">Quitar · ⌫</button></div>
-  <div id="zoom"><button id="minus" title="Alejar">−</button><input type="range" id="level" aria-label="Zoom" min="-60" max="100" value="0"><button id="plus" title="Acercar">+</button><button id="fit" title="Ver todo"><svg viewBox="0 0 24 24"><path d="M3 5v14M21 5v14M6 12h12m-9-3-3 3 3 3m6-6 3 3-3 3"/></svg></button></div>
+  <div id="actions" hidden><button id="comparePasses" hidden>Tomas</button><button id="clipAudio" popovertarget="clipPanel">Audio ⌃</button><button id="cut">Dividir · S</button><button id="copy">Duplicar · ⌘D</button><button id="remove">Quitar · ⌫</button></div>
+  <div id="zoom"><button id="heightMode" title="Altura de pistas · Normal" aria-label="Cambiar altura de pistas">↕</button><button id="minus" title="Alejar">−</button><input type="range" id="level" aria-label="Zoom" min="-60" max="100" value="0"><button id="plus" title="Acercar">+</button><button id="fit" title="Ver todo"><svg viewBox="0 0 24 24"><path d="M3 5v14M21 5v14M6 12h12m-9-3-3 3 3 3m6-6 3 3-3 3"/></svg></button></div>
 </footer>
+<div id="clipPanel" popover>
+  <div class="clipHeading"><strong id="clipCount">Audio del clip</strong><button id="resetClip">Restablecer</button></div>
+  <label>Ganancia<input type="range" id="gainDb" min="-60" max="24" step=".5"><span></span></label>
+  <label>Fade in<input type="range" id="fadeIn" min="0" max="1000"><span></span></label>
+  <label>Fade out<input type="range" id="fadeOut" min="0" max="1000"><span></span></label>
+</div>
 <div role="status" id="notice" hidden></div>
+<dialog id="review" aria-labelledby="reviewTitle">
+  <h2 id="reviewTitle">Comparar frase</h2>
+  <p id="reviewClip"></p>
+  <div class="reviewChoices"><button id="dry">A · Actual</button><button id="wet">B · Propuesta</button></div>
+  <div class="reviewChoices"><button id="rejectEdit">Descartar</button><button id="keepEdit" class="primary">Aplicar</button></div>
+</dialog>
+<dialog id="audioSettings" aria-labelledby="audioTitle">
+  <div class="libTop"><h2 id="audioTitle">Ajustes de audio</h2><button id="closeAudio" aria-label="Cerrar ajustes">×</button></div>
+  <section>
+    <label for="audioInput">Entrada · Micrófono</label>
+    <select id="audioInput"></select>
+    <div class="audioLine"><button id="testInput">Probar entrada</button>
+      <meter id="inputPeak" min="-60" max="0" low="-18" high="-3" optimum="-12" value="-60" aria-label="Nivel de entrada en dBFS"></meter>
+      <span id="peakValue">−∞ dB</span></div>
+    <small id="inputHint">Prueba la entrada para autorizar el micrófono y ver los dispositivos. No se guarda audio.</small>
+  </section>
+  <section>
+    <label for="audioOutput">Salida · Auriculares o altavoces</label>
+    <select id="audioOutput"></select>
+    <div class="audioLine"><button id="testOutput">Probar salida</button>
+      <input id="listenVolume" aria-label="Volumen de escucha" type="range" min="0" max="100" value="100">
+      <span id="listenValue">100 %</span></div>
+    <small id="outputHint">El volumen de escucha no cambia la grabación ni la exportación.</small>
+  </section>
+  <div class="audioLine"><small id="engineInfo"></small><button id="refreshAudio">Actualizar</button></div>
+  <div role="status" id="audioMessage"></div>
+</dialog>
+<dialog id="library" aria-labelledby="libTitle">
+  <div class="libTop"><h2 id="libTitle">Proyectos</h2><button id="dismiss" aria-label="Cerrar">×</button></div>
+  <div class="libBar"><input id="filterProjects" type="search" placeholder="Buscar proyecto" aria-label="Buscar proyecto" autofocus><button class="primary" id="createProject">＋ Nuevo</button></div>
+  <div id="catalog"></div>
+  <div class="libFoot"><button id="external">Abrir otra carpeta…</button><button id="refresh">Actualizar</button></div>
+  <div id="libMessage" role="status"></div>
+</dialog>
 </html>

@@ -3,11 +3,12 @@
   const workletURL = new URL("capture-worklet.js", document.currentScript.src);
   let moduleReady;
   window.StudioCapture = {
-    async prepare(ctx, signal) {
+    async prepare(ctx, signal, deviceId = "") {
       if (!navigator.mediaDevices?.getUserMedia || !ctx.audioWorklet)
         throw new Error("Recording needs a modern browser on localhost with microphone access.");
       signal.throwIfAborted();
       const request = navigator.mediaDevices.getUserMedia({ audio: {
+        ...(deviceId ? {deviceId: {exact: deviceId}} : {}),
         channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false,
       } });
       // Permission prompts can stay open indefinitely. Cancel must release the

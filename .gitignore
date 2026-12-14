@@ -32,3 +32,6 @@ midi_audio/
 session.json
 agent_commands.jsonl
 vendor/melody/
+*.sqlite3
+*.sqlite3-*
+*.simpledaw

@@ -1,0 +1,107 @@
+// Use only an isolated localhost workspace_server.py --port 18126 --projects <temp>
+// at /workspace.html#cycle-test. Writes a synthetic test song, never reads the mic.
+(async()=>{
+  if(location.port!=="18126" || location.hash!=="#cycle-test" || folder || dirty || project.tracks.length)
+    throw Error("Use an empty isolated test workspace");
+  const results=[];
+  const check=(ok,name)=>{if(!ok)throw Error(name+" "+$("notice").textContent);results.push(name);};
+  ctx=new AudioContext();
+  const frames=Math.round(.4*ctx.sampleRate),period=frames/ctx.sampleRate;
+  const samples=new Float32Array(frames*3+Math.floor(frames/2));
+  for(let i=0;i<4;i++)samples.fill((i+1)/10,i*frames,(i+1)*frames);
+  setLoop({start:.2,end:.2+period},true);
+  $("newTrack").click();
+  project.tracks[0].gain=1;
+  insertTake({trackId:activeTrack,name:"Toma 1",at:.2,period,passFrames:frames},samples);
+  const clip=()=>project.tracks[0].clips[0];
+  const choose=(i,id=selected)=>{
+    const menu=$(id).querySelector(".take-control select");
+    menu.value=i;menu.dispatchEvent(new Event("change"));
+  };
+  check(clip().takes.count===4 && clip().takes.index===2 && clip().takes.partial,"last complete selected");
+  $("comparePasses").click();
+  check(document.querySelectorAll(".passRow").length===4,"expanded passes");
+  const wave=document.querySelector(".passWave canvas"),rect=wave.getBoundingClientRect();
+  wave.setPointerCapture=()=>{};
+  for(const [type,x] of [["pointerdown",.25],["pointermove",.75],["pointerup",.75]])
+    wave.dispatchEvent(new PointerEvent(type,{bubbles:true,pointerId:1,clientX:rect.left+rect.width*x}));
+  check(project.tracks[0].clips.map(x=>x.takes.index).join()==="2,0,2","swipe changes middle only");
+  const comp=(await renderAudio(project,loop,ctx.sampleRate)).getChannelData(0);
+  check([.24,.08,.24].every((v,i)=>Math.abs(comp[Math.floor(frames*(1+3*i)/8)]-v)<.001),"swipe audio");
+  $("undo").click();
+  check(project.tracks[0].clips.length===1 && clip().takes.index===2,"one undo");
+  $("passList").lastChild.firstChild.click();
+  check(project.tracks[0].clips.length===2 && project.tracks[0].clips[1].takes.index===2,"partial keeps tail");
+  $("undo").click();
+  $("closePasses").click();
+  choose(3);
+  check(Math.abs(clip().trimEnd-clip().trimStart-.2)<.001,"partial length");
+  choose(0);
+  check(Math.abs(clip().trimEnd-.4)<.001,"full length restored");
+  seek(.4);$("cut").click();
+  const [first,second]=project.tracks[0].clips;
+  check(document.querySelectorAll(".clip .take-control").length===2 && !document.querySelector(".side .take-control"),"one picker per region");
+  select(first.id);
+  const before=now();
+  const target=$(second.id).querySelector(".take-control select");
+  target.dispatchEvent(new PointerEvent("pointerdown",{bubbles:true,button:0,clientX:400}));
+  check(selected===second.id && !gesture && now()===before,"picker selects without drag or seek");
+  select(first.id);
+  choose(1,second.id);
+  check($(first.id).querySelector("select").value==="0" && $(second.id).querySelector("select").value==="1","independent picker values");
+  zoom(-60);
+  check($(second.id).querySelector(".take-control").offsetWidth>25,"narrow clip picker");
+  zoom(0);
+  check(project.tracks[0].clips[1].takes.index===1 && clip().takes.index===0,"two takes in one phrase");
+  const original=window.prompt;
+  try{
+    window.prompt=()=>"Cycle "+C.uid();
+    await saveProject();
+  }finally{window.prompt=original;}
+  check(!dirty && folder?.server,"disk save");
+  const saved=folder;
+  await replaceProject(false);
+  await replaceProject(true,saved);
+  check(assets.size===1 && clip().takes.count===4 && project.tracks[0].clips[1].takes.index===1,"one WAV with all takes restored");
+  const out=await renderAudio(project,loop,ctx.sampleRate), ch=out.getChannelData(0);
+  const mid=frames/2;
+  check(Math.abs(ch[mid-1]-.08)<.001 && Math.abs(ch[mid]-.16)<.001,"exact splice samples after reload");
+  check(Math.abs(ch[0]-.08)<.001 && Math.abs(ch[frames-1]-.16)<.001,"no missing edge samples");
+  const wav=await mixWav(project,loop);
+  check(wav.size===44+4*17640,"correct mix duration");
+  const id=activeTrack||project.tracks[0].id;
+  select(null,id);
+  const originalAsset=clip().assetId;
+  const replacement=new Float32Array(Math.round(ctx.sampleRate*.2)).fill(.5);
+  insertTake({trackId:id,name:"Punch",at:.3},replacement);
+  check(project.tracks.length===1 && project.tracks[0].clips.length===3,"replaced middle across two clips");
+  const audio=await renderAudio(project,loop,ctx.sampleRate);
+  const at=t=>audio.getChannelData(0)[Math.round(ctx.sampleRate*t)];
+  check(Math.abs(at(.05)-.08)<.001 && Math.abs(at(.15)-.4)<.001 && Math.abs(at(.35)-.16)<.001,"left, replacement only, right");
+  const muted=await renderAudio(project,loop,ctx.sampleRate,id);
+  check(muted.getChannelData(0).every(v=>v===0),"record target excluded from backing");
+  const punched=selected;
+  await saveProject();
+  await replaceProject(false);
+  await replaceProject(true,saved);
+  select(punched);
+  $("recoverAudio").click();
+  check(project.tracks[0].clips.every(c=>c.assetId===originalAsset),"restore original after disk reload");
+  const restored=(await renderAudio(project,loop,ctx.sampleRate)).getChannelData(0);
+  check(restored.every((v,i)=>Math.abs(v-ch[i])<.001),"restored exact original samples");
+  $("undo").click();
+  check(project.tracks[0].clips.some(c=>c.id===punched),"undo recovery");
+  const agent=window.workspaceAgent;
+  select(punched);
+  const request=agent.selection();
+  await agent.propose({id:request.id,revision:request.revision,lowCut:80,presenceDb:2,levelDb:-3});
+  $("keepEdit").click();
+  const approved=(await renderAudio(project,loop,ctx.sampleRate)).getChannelData(0);
+  await saveProject();
+  await replaceProject(false);
+  await replaceProject(true,saved);
+  select(punched);
+  const reopened=(await renderAudio(project,loop,ctx.sampleRate)).getChannelData(0);
+  check(agent.selection().voiceEdit.lowCut===80 && reopened.every((v,i)=>Math.abs(v-approved[i])<.001),"voice edit survives reopen");
+  return results;
+})()

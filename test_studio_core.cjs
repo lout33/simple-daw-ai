@@ -159,6 +159,26 @@ test("applyCommand covers the agent surface and returns a new validated project"
   assert.equal(p.tracks.length, 1);
 });
 
+test("each MIDI import gets its own track color, and setColor validates", () => {
+  const parsed = C.parseMidi(smf());
+  const first = C.appendMidi(C.blank(), parsed, "First.mid");
+  const second = C.appendMidi(first, parsed, "Second.mid");
+  const colors = file => new Set(second.tracks.filter(t => t.midiImport.name === file).map(t => t.color));
+  assert.equal(colors("First.mid").size, 1);
+  assert.equal(colors("Second.mid").size, 1);
+  assert.notDeepEqual([...colors("First.mid")], [...colors("Second.mid")]);
+  assert.ok(second.tracks.every(t => C.PALETTE.includes(t.color)));
+  const manyColors = Array.from({ length: C.PALETTE.length + 1 }, (_, i) => ({ color: C.PALETTE[i % C.PALETTE.length] }));
+  assert.equal(C.nextColor(manyColors), C.PALETTE[1]);
+  const set = C.applyCommand(second, { op: "setColor", args: { track: 1, color: "#123ABC" } });
+  assert.equal(set.tracks[0].color, "#123ABC");
+  assert.equal(second.tracks[0].color, first.tracks[0].color);
+  assert.equal(C.applyCommand(set, { op: "setColor", args: { track: 1, color: null } }).tracks[0].color, undefined);
+  assert.throws(() => C.applyCommand(second, { op: "setColor", args: { track: 1, color: "red" } }), /color/);
+  assert.throws(() => C.validate({ ...second, tracks: [{ ...second.tracks[0], color: 5 }] }), /color/);
+  assert.ok(C.validate(C.copy(project())), "sessions without colors still load");
+});
+
 test("applyCommand rejects bad ops, refs, and invalid results without mutating", () => {
   const p = C.validate(project());
   assert.throws(() => C.applyCommand(p, { op: "explode", args: {} }), /Unknown command/);
@@ -382,4 +402,31 @@ test("startup synthesis only allocates the requested window of a ten-minute MIDI
   const chunk = C.synth(clip, "piano", 120, 44100, { start: 0, end: .25 });
   assert.equal(chunk.length, 11025);
   assert.ok(chunk.some(value => Math.abs(value) > .01));
+});
+
+test("export scope keeps only heard tracks and ends at the last active sound", () => {
+  const long = pianoTrack({ name: "Long", clips: [pianoClip({ start: 0, length: 64 })] });
+  const short = pianoTrack({ name: "Short", clips: [pianoClip({ start: 4, length: 8 })] });
+  const empty = pianoTrack({ name: "Empty", clips: [pianoClip({ start: 100, length: 8, notes: [] })] });
+  const quiet = pianoTrack({ name: "Quiet", gain: 0, clips: [pianoClip({ start: 200, length: 8 })] });
+  const p = project({ tracks: [long, short, empty, quiet] });
+  assert.deepEqual(C.activeTracks(p).map(t => t.name), ["Long", "Short"]);
+  assert.equal(C.activeEndBeat(p), 64);
+  long.mute = true;
+  assert.deepEqual(C.activeTracks(p).map(t => t.name), ["Short"]);
+  assert.equal(C.activeEndBeat(p), 12, "A muted long track must not pad the export with silence.");
+  short.solo = true; long.mute = false;
+  assert.deepEqual(C.activeTracks(p).map(t => t.name), ["Short"], "Solo hides the other tracks.");
+  short.mute = true;
+  assert.deepEqual(C.activeTracks(p), []);
+  assert.equal(C.activeEndBeat(p), 0);
+  assert.equal(C.endBeat(p), 208, "The whole-session length is unchanged.");
+});
+
+test("audio tracks count as active and follow tempo", () => {
+  const audio = { id: C.uid(), kind: "audio", name: "A", gain: .75, mute: false, solo: false,
+    clips: [{ id: C.uid(), name: "a", start: 2, assetId: "x", trimStart: 1, trimEnd: 4 }] };
+  const p = project({ bpm: 120, tracks: [audio] });
+  assert.equal(C.activeTracks(p).length, 1);
+  assert.equal(C.activeEndBeat(p), 2 + 3 * 2);
 });

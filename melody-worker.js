@@ -33,6 +33,17 @@ class ScopedPitch extends BasicPitch {
   }
 }
 let modelPromise, running = false;
+// Keep note decoding aligned with Spotify's Basic Pitch web demo. These are
+// post-processing thresholds, not model settings: changing them changes which
+// activations become MIDI notes even when inference is identical.
+const NOTE_DECODING = Object.freeze({
+  onsetThreshold: .5,
+  frameThreshold: .3,
+  minNoteFrames: 11,
+  inferOnsets: true,
+  maxFreq: 3000,
+  minFreq: 0,
+});
 async function load() {
   setWasmPaths("/vendor/melody/");
   patchWasmFill();
@@ -59,7 +70,16 @@ self.onmessage = async ({ data }) => {
     const started = performance.now();
     await pitch.evaluateModel(samples, (f, o) => { frames.push(...f); onsets.push(...o); },
       progress => self.postMessage({ type: "progress", text: `Extracting melody… ${Math.round(progress * 100)}% (${tf.getBackend()})` }));
-    const notes = frames.length ? noteFramesToTime(outputToNotesPoly(frames, onsets, .25, .25, 5)) : [];
+    const notes = frames.length ? noteFramesToTime(outputToNotesPoly(
+      frames,
+      onsets,
+      NOTE_DECODING.onsetThreshold,
+      NOTE_DECODING.frameThreshold,
+      NOTE_DECODING.minNoteFrames,
+      NOTE_DECODING.inferOnsets,
+      NOTE_DECODING.maxFreq,
+      NOTE_DECODING.minFreq,
+    )) : [];
     self.postMessage({ type: "result", notes, backend: tf.getBackend(),
       seconds: (performance.now() - started) / 1000 });
   } catch (error) {

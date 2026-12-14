@@ -78,11 +78,20 @@
           !number(t.gain, 0, 1.5) || typeof t.mute !== "boolean" || typeof t.solo !== "boolean" ||
           !Array.isArray(t.clips)) fail("track settings");
       if (t.color !== undefined && t.color !== null && !(typeof t.color === "string" && COLOR.test(t.color))) fail("track color");
+      if (t.pan !== undefined && !number(t.pan,-1,1)) fail("track pan");
       if (t.clips.length > 128) fail("a track holds up to 128 regions");
       for (const c of t.clips) {
         id(c.id);
         if (!text(c.name) || !number(c.start, 0, 4096)) fail("region position");
         if (t.kind === "audio") {
+          if (c.voiceEdit !== undefined) {
+            const fx = c.voiceEdit;
+            if (!fx || !number(fx.lowCut,0,250) || !number(fx.presenceDb,-12,12) ||
+                !number(fx.levelDb,-24,12)) fail("voice edit");
+          }
+          if (c.gainDb !== undefined && !number(c.gainDb,-60,24)) fail("clip gain");
+          for (const key of ["fadeIn","fadeOut","fadeInOffset","fadeOutOffset"])
+            if (c[key] !== undefined && !number(c[key],0,600)) fail("clip fade");
           if (!text(c.assetId) || !number(c.trimStart, 0, 600) ||
               !number(c.trimEnd, c.trimStart + 0.001, 600)) fail("audio trim");
         } else {
@@ -456,6 +465,9 @@
       const right = copy(clip);
       right.id = uid(); right.name = splitName(clip.name); right.start = at;
       if (audio) {
+        // Each piece continues the original ramps at its new boundaries.
+        if (clip.fadeIn) right.fadeInOffset = Math.min(clip.fadeIn,(clip.fadeInOffset || 0)+before);
+        if (clip.fadeOut) clip.fadeOutOffset = Math.min(clip.fadeOut,(clip.fadeOutOffset || 0)+after);
         right.trimStart = clip.trimStart + before;
         clip.trimEnd = right.trimStart;
       } else {
