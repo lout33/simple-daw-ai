@@ -9,6 +9,7 @@ __pycache__/
 node_modules/
 .cache/
 .pytest_cache/
+archived/
 output/
 projects/
 midi_projects/
