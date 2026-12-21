@@ -15,6 +15,23 @@ Record vocal takes, swipe-comp phrases, arrange multitrack audio, jump via click
 
 ## Quick Start
 
+### Option 1: Paste into your AI Agent (Instant Setup)
+
+Copy and paste this into **Claude Code, Codex, Antigravity, Cursor, or any coding agent**:
+
+```text
+Clone https://github.com/lout33/simple-daw-ai.git (if not already present), verify Python 3.10+ is installed, start `python3 workspace_server.py --open` in the background on http://127.0.0.1:8096/, and read AGENTS.md and docs/AGENT-API.md.
+
+From now on, act as my local audio & mixing engineer for Simple DAW:
+- Keep all edits non-destructive — never overwrite original files in assets/.
+- Write song-specific DSP/mixing scripts in `projects/<song>/scripts/` using `workspace_helper.py` (`WorkspaceProject`) to inspect tracks, process audio (e.g. with FFmpeg), attach processed versions as labeled A/B takes under Takes, add clickable timestamps to `notes`, or set up `mixes` presets.
+- Save `project.json` atomically so Simple DAW shows the Reload banner without losing my playhead or zoom.
+
+Confirm when http://127.0.0.1:8096/ is running and ask me what audio or song we're working on.
+```
+
+### Option 2: Run Manually (Zero Dependencies)
+
 Requires **Python 3.10+** and a modern desktop browser (Chrome / Chromium / Edge). No `pip install`, no `npm install`, and no build step required.
 
 ```sh
