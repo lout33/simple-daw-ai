@@ -63,6 +63,7 @@ function levels() {
     const value = C.audible(project,track) ? track.gain * project.master : 0;
     gain.gain.setTargetAtTime(value, ctx.currentTime, .006);
   }
+  window.workspaceMixes?.sync();
 }
 // Quantize both boundaries independently on the output clock. A duration
 // rounded separately can make adjoining slices play the same sample twice.
@@ -126,9 +127,9 @@ function clipNode(engine,c,source,target,when,offset){
   return node;
 }
 // Schedule only the intersection of each clip with this pass through the ruler.
-function schedule(from,to,when,exclude=null) {
+function schedule(from,to,when,exclude=null,only=null) {
   for (const track of project.tracks) for (const clip of track.clips) {
-    if(track.id===exclude)continue;
+    if(track.id===exclude || (only && track.id!==only))continue;
     const begin = seconds(clip.start), a = Math.max(begin,from);
     const b = Math.min(to,begin + clip.trimEnd-clip.trimStart);
     if (b<=a) continue;
@@ -157,10 +158,16 @@ function queueLoops() {
     nextCycle += length;
   }
 }
-function start() {
+function start(fromCycleStart = false) {
   if (!duration || running) return;
   if (position >= duration) position = 0;
-  if (cycle && (position<loop.start || position>=loop.end)) position=loop.start;
+  if (cycle && (fromCycleStart || position<loop.start || position>=loop.end)) {
+    position=loop.start;
+    paintTime();
+    const x=position*scale;
+    if(x<main.scrollLeft || x>main.scrollLeft+main.clientWidth-side())
+      main.scrollLeft=Math.max(0,x-30);
+  }
   ctx.resume().catch(() => { stop(); notify("No se pudo activar la salida de audio."); });
   const when = ctx.currentTime + .035;
   anchor = when-position;
@@ -204,10 +211,14 @@ function paintRange(range=loop) {
   el.title=range.start.toFixed(3)+" – "+range.end.toFixed(3)+" s · C para alternar";
 }
 $("cycle").onclick=()=>setLoop(loop || {start:0,end:duration},!cycle);
-$("play").onclick = () => running ? stop() : start();
+$("play").onclick = () => running ? stop() : start(true);
 $("home").onclick = () => { seek(cycle?loop.start:0); main.scrollLeft=position*scale; };
 document.onkeydown = e => {
   if ($("library")?.open || $("review").open) return;
+  if (!recording && e.target?.matches?.("textarea,input:not([type=range]),[contenteditable]")) {
+    if (e.key === "Escape") e.target.blur();
+    return;
+  }
   if(e.target?.tagName==="SELECT" && e.key!==" " && e.key!=="Escape")return;
   if(e.key==="Escape" && !$("passes").hidden && !gesture){
     closePasses();
@@ -264,9 +275,10 @@ function peaks(buffer) {
   }
   return values;
 }
-function draw(canvas, values, color, clip) {
+function draw(canvas, values, color, clip, cssWidth) {
   const env=clip && clipEnvelope(clip);
-  const w = canvas.width = Math.min(16000, Math.ceil(canvas.clientWidth*devicePixelRatio));
+  const displayW = cssWidth || canvas.clientWidth;
+  const w = canvas.width = Math.max(1, Math.min(16000, Math.ceil(displayW*devicePixelRatio)));
   const h = canvas.height = 148, g = canvas.getContext("2d");
   g.fillStyle = color;
   for (let x = 0; x < w; x++) {
@@ -330,7 +342,72 @@ main.addEventListener("wheel", e => {
   e.preventDefault();
   zoom(+$("level").value-Math.sign(e.deltaY)*3, Math.max(0,e.clientX-side()));
 },{passive:false});
-new ResizeObserver(layout).observe(main);
+const SIDE_DEFAULT = 194, SIDE_MIN = 110, SIDE_MAX = 480;
+let preferredSide = SIDE_DEFAULT;
+function sideLimit() {
+  const avail = main.clientWidth || window.innerWidth;
+  return Math.min(SIDE_MAX, Math.max(220, Math.round(avail * .55)));
+}
+function applySideWidth(width, persist = false) {
+  const limit = sideLimit();
+  const w = C.clamp(Math.round(width), SIDE_MIN, limit);
+  document.documentElement.style.setProperty("--side", w + "px");
+  document.body.classList.toggle("side-narrow", w < 160);
+  document.body.classList.toggle("side-tight", w < 135);
+  const resizer = $("sideResize");
+  if (resizer) {
+    resizer.setAttribute("aria-valuenow", String(w));
+    resizer.setAttribute("aria-valuemax", String(limit));
+  }
+  if (persist) {
+    preferredSide = w;
+    try { localStorage.setItem("simple-daw-side-width", String(w)); } catch {}
+  }
+  return w;
+}
+try {
+  const savedSide = Number(localStorage.getItem("simple-daw-side-width"));
+  if (savedSide >= SIDE_MIN && savedSide <= SIDE_MAX) {
+    preferredSide = savedSide;
+    applySideWidth(savedSide, false);
+  }
+} catch {}
+if ($("sideResize")) {
+  const resizer = $("sideResize");
+  let sideFrame = 0;
+  resizer.onpointerdown = e => {
+    if (e.button !== 0 || busy || gesture || recording) return;
+    e.preventDefault();
+    document.body.classList.add("resizing-side");
+    const startX = e.clientX, startW = side();
+    const move = ev => {
+      applySideWidth(startW + (ev.clientX - startX), true);
+      if (!sideFrame) sideFrame = requestAnimationFrame(() => { sideFrame = 0; layout(); });
+    };
+    const finish = () => {
+      document.body.classList.remove("resizing-side");
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", finish);
+      window.removeEventListener("blur", finish);
+      if (sideFrame) { cancelAnimationFrame(sideFrame); sideFrame = 0; }
+      layout();
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", finish);
+    window.addEventListener("blur", finish);
+  };
+  resizer.ondblclick = () => {
+    if (busy || gesture || recording) return;
+    applySideWidth(SIDE_DEFAULT, true);
+    layout();
+  };
+}
+new ResizeObserver(() => {
+  if (document.documentElement.style.getPropertyValue("--side")) applySideWidth(preferredSide, false);
+  layout();
+}).observe(main);
 
 // Clip edits always follow the clip's owner. Selecting a track alone never
 // selects its contents or changes which tracks can be heard.
@@ -687,9 +764,67 @@ main.onpointermove=e=>{
     const minLength=Math.min(length,.01);
     x=left?C.clamp(x,-Math.min(begin,c.trimStart-lo),length-minLength):
       C.clamp(x,minLength-length,hi-c.trimEnd);
-    g.el.style.width=Math.max(3,(length+(left?-x:x))*scale)+"px";
+    const previewStart=left?c.trimStart+x:c.trimStart;
+    const previewEnd=left?c.trimEnd:c.trimEnd+x;
+    const previewLen=previewEnd-previewStart;
+    if(!g.trimInit){
+      g.trimInit=true;
+      g.canvas=g.el.querySelector("canvas");
+      g.drawnStart=c.trimStart;
+      g.drawnEnd=c.trimEnd;
+      g.origCanvasW=g.canvas.clientWidth;
+      g.canvas.style.maxWidth="none";
+      g.canvas.style.width=g.origCanvasW+"px";
+      g.el.classList.add("trimming");
+      g.el.dataset.trimEdge=g.edge;
+      const ghost=document.createElement("div");
+      ghost.className="trim-ghost";
+      ghost.style.left=g.el.style.left;
+      ghost.style.width=g.el.style.width;
+      const gc=document.createElement("canvas");
+      gc.width=g.canvas.width;
+      gc.height=g.canvas.height;
+      gc.style.top=g.canvas.offsetTop+"px";
+      gc.style.width=g.origCanvasW+"px";
+      gc.style.height=g.canvas.offsetHeight+"px";
+      if(g.canvas.width && g.canvas.height) gc.getContext("2d").drawImage(g.canvas,0,0);
+      ghost.append(gc);
+      g.el.before(ghost);
+      g.ghost=ghost;
+      const badge=document.createElement("div");
+      badge.className="trim-badge";
+      $("sheet").append(badge);
+      g.trimBadge=badge;
+    }
+    if(previewStart<g.drawnStart-1e-6 || previewEnd>g.drawnEnd+1e-6){
+      const asset=assets.get(c.assetId), ratio=asset.peaks.length/asset.buffer.duration;
+      if((hi-lo)*scale<=8000){
+        g.drawnStart=lo;
+        g.drawnEnd=hi;
+      }else{
+        const pad=Math.max(previewLen,(main.clientWidth-side())/scale);
+        g.drawnStart=Math.max(lo,Math.min(g.drawnStart,previewStart-pad));
+        g.drawnEnd=Math.min(hi,Math.max(g.drawnEnd,previewEnd+pad));
+      }
+      const spanW=Math.max(1,(g.drawnEnd-g.drawnStart)*scale);
+      g.canvas.style.width=spanW+"px";
+      draw(g.canvas,asset.peaks.subarray(Math.floor(g.drawnStart*ratio),Math.ceil(g.drawnEnd*ratio)),
+        project.tracks[g.index].color,c.gainDb?{trimStart:g.drawnStart,trimEnd:g.drawnEnd,gainDb:c.gainDb}:null,spanW);
+    }
+    g.canvas.style.transform="translateX("+((g.drawnStart-previewStart)*scale)+"px)";
+    g.el.style.width=Math.max(3,previewLen*scale)+"px";
     g.delta=x;
-    if(!left)x=0;
+    const tx=left?x*scale:0;
+    g.el.style.transform="translate("+tx+"px,0px)";
+    const cutDelta=previewLen-length;
+    const sign=cutDelta<0?"−":"+";
+    const edgeTime=left?begin+x:begin+previewLen;
+    const rowEl=g.el.parentElement;
+    const edgeX=C.clamp(side()+edgeTime*scale,main.scrollLeft+side()+54,main.scrollLeft+main.clientWidth-54);
+    g.trimBadge.style.left=edgeX+"px";
+    g.trimBadge.style.top=Math.max(main.scrollTop+36,rowEl.offsetTop+4)+"px";
+    g.trimBadge.textContent=(cutDelta<=0?"✂ ":"↔ ")+previewLen.toFixed(2)+" s ("+sign+Math.abs(cutDelta).toFixed(2)+" s)";
+    return;
   } else {
     const h=$(project.tracks[g.index].id).offsetHeight;
     const target=Math.floor((e.clientY-$("rows").getBoundingClientRect().top)/h);
@@ -716,6 +851,10 @@ function cancelDrag(commit=false){
   }
   if(g) main.releasePointerCapture(g.id);
   g?.box?.remove();
+  g?.ghost?.remove();
+  g?.trimBadge?.remove();
+  if(g?.canvas){g.canvas.style.width="";g.canvas.style.maxWidth="";g.canvas.style.transform="";}
+  if(g?.el){g.el.classList.remove("trimming");delete g.el.dataset.trimEdge;g.el.style.transform="";}
   for(const {el} of g?.members || []) {el.classList.remove("drag");el.style.transform="";}
   if(g && !commit)selectMany(g.prior.ids,g.prior.track);
   layout();
@@ -810,7 +949,52 @@ for (let i = -26; i <= 26; i++) {
 
 // Capture is separate from playback transport so a take can extend past the
 // last backing clip. Both are scheduled against the same AudioContext frame.
-let recording=null;
+const PRE_ROLL_SECONDS=4;
+let recording=null, countIn=false;
+function setCountIn(on){
+  countIn=!!on;
+  const button=$("countIn");
+  if(button){
+    button.setAttribute("aria-pressed",String(countIn));
+    button.title=countIn
+      ?"Pre-roll 1234 activo · Retrocede 4 s antes de grabar"
+      :"Pre-roll 1234 · Retrocede 4 s antes de grabar";
+  }
+  try{localStorage.setItem("simple-daw-count-in",countIn?"1":"0");}catch{}
+  recordHint();
+}
+try{if(localStorage.getItem("simple-daw-count-in")==="1")countIn=true;}catch{}
+if($("countIn")){
+  setCountIn(countIn);
+  $("countIn").onclick=()=>{if(!busy && !gesture && !recording)setCountIn(!countIn);};
+}
+function hasAudibleAudio(from,to){
+  if(to<=from)return false;
+  for(const track of project.tracks){
+    if(!C.audible(project,track) || track.gain*project.master<=0)continue;
+    for(const clip of track.clips){
+      const s=seconds(clip.start), e=s+(clip.trimEnd-clip.trimStart);
+      if(Math.min(to,e)>Math.max(from,s))return true;
+    }
+  }
+  return false;
+}
+function scheduleCountClicks(preWhen,count){
+  const nodes=[];
+  for(let i=0;i<count;i++){
+    const t=preWhen+i;
+    const osc=ctx.createOscillator(), gain=ctx.createGain();
+    osc.frequency.value=i===0?880:660;
+    gain.gain.setValueAtTime(0,t);
+    gain.gain.linearRampToValueAtTime(.09,t+.004);
+    gain.gain.exponentialRampToValueAtTime(.0001,t+.04);
+    osc.connect(gain).connect(listenBus());
+    osc.start(t);
+    osc.stop(t+.045);
+    nodes.push({osc,gain});
+  }
+  return nodes;
+}
 function recordMode(active) {
   document.body.classList.toggle("capturing",active);
   for(const el of document.querySelectorAll("header > :not(.transport),.transport button:not(#record),main,footer"))
@@ -824,9 +1008,10 @@ function recordHint(){
   if(recording)return;
   const t=project.tracks.find(track=>track.id===activeTrack);
   const range=cycle?stamp(loop.start)+" – "+stamp(loop.end):"cursor";
-  $("destination").textContent=t?"● "+t.name+" · "+range:"Selecciona una pista";
-  $("destination").title=t?"Grabación en "+t.name+" · "+(cycle?loop.start.toFixed(3)+" – "+loop.end.toFixed(3)+" s":range):"";
-  $("record").title=t?"Grabar en "+t.name+(cycle?" · Bucle":" · Desde el cursor")+" (R)":"Selecciona una pista para grabar (R)";
+  const pre=countIn?" · 1234":"";
+  $("destination").textContent=t?"● "+t.name+" · "+range+pre:"Selecciona una pista";
+  $("destination").title=t?"Grabación en "+t.name+" · "+(cycle?loop.start.toFixed(3)+" – "+loop.end.toFixed(3)+" s":range)+(countIn?" · Pre-roll 4 s":""):"";
+  $("record").title=t?"Grabar en "+t.name+(cycle?" · Bucle":" · Desde el cursor")+(countIn?" · Pre-roll 4 s":"")+" (R)":"Selecciona una pista para grabar (R)";
 }
 function liveRow(take) {
   const row=$(take.trackId), sidePanel=row.querySelector(".side");
@@ -842,9 +1027,53 @@ function liveRow(take) {
   row.scrollIntoView({block:"nearest",inline:"nearest"});
   canvas.width=2048;canvas.height=100;
   const g=canvas.getContext("2d");
+  if(take.preRoll>0){
+    take.inPreRoll=true;
+    canvas.hidden=true;
+    const mark=document.createElement("div");
+    mark.className="punch-mark";
+    mark.style.left=side()+take.at*scale+"px";
+    $("sheet").append(mark);
+    take.punchMark=mark;
+  }
   let last=0;
   function frame(){
     if(recording!==take)return;
+    const remaining=take.when-ctx.currentTime;
+    if(take.inPreRoll && remaining>0){
+      document.body.classList.add("preroll");
+      position=Math.max(0,take.at-remaining);
+      const beat=C.clamp(Math.floor(take.preRoll-remaining)+1,1,4);
+      if(take.displayBeat!==beat){
+        take.displayBeat=beat;
+        status.querySelector("span").textContent="1234 · "+beat+" / 4";
+        const overlay=$("countOverlay");
+        if(overlay){
+          overlay.hidden=false;
+          overlay.innerHTML=[1,2,3,4].map(n=>'<span class="'+(n===beat?"now":n<beat?"done":"")+'">'+n+"</span>").join("");
+        }
+      }
+      $("info").textContent="Pre-roll "+beat+"/4 · Graba en "+remaining.toFixed(1)+" s · Esc para cancelar";
+      paintTime();
+      const x=position*scale;
+      if(x<main.scrollLeft || x>main.scrollLeft+main.clientWidth-side()-8)main.scrollLeft=Math.max(0,x-60);
+      meter.value=Math.sqrt(take.mic.level());
+      if(take.punchMark)take.punchMark.style.left=side()+take.at*scale+"px";
+      take.frame=requestAnimationFrame(frame);
+      return;
+    }
+    if(take.inPreRoll){
+      take.inPreRoll=false;
+      document.body.classList.remove("preroll");
+      if($("countOverlay"))$("countOverlay").hidden=true;
+      take.punchMark?.remove();
+      take.punchMark=null;
+      canvas.hidden=false;
+      status.querySelector("span").textContent=take.period?"● Toma 1":"● Grabando";
+      $("info").textContent=take.period
+        ?"● Toma 1 · Espacio para terminar · Esc descarta solo la vuelta actual"
+        :"● "+take.name+" · Espacio para terminar · Esc para cancelar";
+    }
     const elapsed=Math.max(0,ctx.currentTime-take.when);
     const pass=take.period?Math.floor(elapsed/take.period):0;
     position=take.at+Math.min(take.end-take.at,elapsed-pass*(take.period||0));
@@ -892,19 +1121,72 @@ function sliceForPunch(c,from,to,shift=0) {
   if(part.takes && b<end)delete part.takes.restoreEnd;
   return part;
 }
+// Cycle passes can share a WAV. Separate presses of Record reference
+// different assets. Both use the same picker and the same local time axis.
+function passAsset(c,index){
+  return c.takes?.sources?.[index]?.assetId ?? c.assetId;
+}
+function passOffset(c){
+  return Math.max(0,c.trimStart-takeBounds(c)[0]);
+}
+function sourcesFor(c){
+  if(!c.takes)return [{assetId:c.assetId,trimStart:c.trimStart,trimEnd:c.trimEnd}];
+  const offset=passOffset(c),length=c.trimEnd-c.trimStart;
+  const sources=[];
+  for(let i=0;i<c.takes.count;i++){
+    const [a,b]=takeBounds(c,i);
+    const start=a+offset,end=Math.min(b,start+length);
+    if(end-start>=.001)sources.push({assetId:passAsset(c,i),trimStart:start,trimEnd:end,active:i===c.takes.index});
+  }
+  return sources;
+}
 function punch(track,clip) {
   const a=seconds(clip.start),b=a+(clip.trimEnd-clip.trimStart);
-  const keep=[],previous=[];
+  const keep=[],overlaps=[],edges=[a,b];
   for(const old of track.clips){
-    const middle=sliceForPunch(old,a,b,-a);
-    if(!middle){keep.push(old);continue;}
-    previous.push(middle);
+    const start=seconds(old.start),end=start+(old.trimEnd-old.trimStart);
+    if(Math.min(b,end)-Math.max(a,start)<.001){keep.push(old);continue;}
+    overlaps.push(old);
+    if(start>a+.001)edges.push(start);
+    if(end<b-.001)edges.push(end);
     const left=sliceForPunch(old,0,a),right=sliceForPunch(old,b,Infinity);
     if(left)keep.push(left);
     if(right)keep.push(right);
   }
-  if(previous.length)clip.previous=previous;
-  track.clips=[...keep,clip].sort((x,y)=>x.start-y.start);
+  if(!overlaps.length){track.clips.push(clip);track.clips.sort((x,y)=>x.start-y.start);return clip;}
+  // Split at existing boundaries so a short punch never erases either tail.
+  const cuts=[a];
+  for(const v of edges.sort((x,y)=>x-y))
+    if(v-cuts.at(-1)>=.001 && b-v>=.001)cuts.push(v);
+  cuts.push(b);
+  let focus;
+  for(let i=1;i<cuts.length;i++){
+    const start=cuts[i-1],end=cuts[i];
+    const part=sliceForPunch(clip,start,end);
+    const under=overlaps.map(old=>sliceForPunch(old,start,end)).filter(Boolean);
+    if(under.length){
+      const prior=under.flatMap(sourcesFor),fresh=sourcesFor(part);
+      const active=Math.max(0,fresh.findIndex(s=>s.active));
+      const sources=prior.concat(fresh);
+      for(const source of sources)delete source.active;
+      const period=end-start;
+      part.takes={sources,period,index:prior.length+active,count:sources.length,
+        partial:sources.at(-1).trimEnd-sources.at(-1).trimStart<period-.000001};
+      // Gain, fades and processing belong to the region, across performances.
+      for(const key of ["gainDb","fadeIn","fadeOut","fadeInOffset","fadeOutOffset","voiceEdit"])
+        if(under[0][key]!==undefined)part[key]=under[0][key];
+      // Keep old projects' recovery history relative to this new segment.
+      if(under[0].previous){
+        const from=passOffset(under[0]);
+        part.previous=under[0].previous.map(x=>sliceForPunch(x,from,from+period,-from)).filter(Boolean);
+      }
+      part.name=track.name;
+      focus??=part;
+    }
+    keep.push(part);
+  }
+  track.clips=keep.sort((x,y)=>x.start-y.start);
+  return focus;
 }
 const recoverAudio=document.createElement("button");
 recoverAudio.id="recoverAudio";
@@ -915,7 +1197,7 @@ $("actions").append(recoverAudio);
 recoverAudio.onclick=()=>change(next=>{
   const t=next.tracks.find(t=>t.id===activeTrack);
   const c=t.clips.find(x=>x.id===selected);
-  const a=c.trimStart-(c.takes?c.takes.index*c.takes.period:0);
+  const a=passOffset(c);
   const b=a+(c.trimEnd-c.trimStart);
   const restored=c.previous.map(old=>sliceForPunch(old,a,b,seconds(c.start)-a)).filter(Boolean);
   t.clips=t.clips.filter(x=>x.id!==selected).concat(restored).sort((x,y)=>x.start-y.start);
@@ -946,20 +1228,21 @@ function insertTake(take,samples) {
   }
   assets.set(id,{id,name,blob,buffer,peaks:peaks(buffer)});
   change(next=>{
-    punch(next.tracks.find(track=>track.id===take.trackId),clip);
-    next.selectedIds=[clip.id];
+    const added=punch(next.tracks.find(track=>track.id===take.trackId),clip);
+    next.selectedIds=[added.id];
   });
-  if(selected!==clip.id){render();return;}
+  const added=project.tracks.find(track=>track.id===take.trackId)?.clips.find(c=>c.id===selected && c.assetId===id);
+  if(!added){assets.delete(id);render();return;}
   $(take.trackId).scrollIntoView({block:"nearest",inline:"nearest"});
   const peak=Math.max(...assets.get(id).peaks);
   if(peak<.0001)notify("Toma silenciosa. Revisa la entrada del micrófono.");
   else if(peak>=.999)notify("Posible saturación. Baja la ganancia del micrófono.");
-  else if(clip.takes)notify(clip.takes.count+" tomas · Activa la "+(clip.takes.index+1)+" · Espacio para escuchar");
+  else if(added.takes)notify(added.takes.count+" tomas · Activa la "+(added.takes.index+1)+" · Espacio para escuchar");
   else notify(t.name+" · "+(clip.trimEnd-clip.trimStart).toFixed(2)+" s · Espacio para escuchar");
 }
 async function toggleRecord(cancel=false) {
   if(recording){
-    if(!recording.started || (cancel&&!recording.period))recording.controller.abort();
+    if(!recording.started || (recording.preRoll && ctx.currentTime<recording.when) || (cancel&&!recording.period))recording.controller.abort();
     else {
       recording.fullOnly=cancel;
       recording.mic.stop();
@@ -974,7 +1257,11 @@ async function toggleRecord(cancel=false) {
   if(end-at<.04999)return notify("Elige un punto anterior al límite de 10 minutos.");
   // Refuse before requesting the mic if a punch could exceed the core clip limit.
   const startsInside=target.clips.filter(c=>seconds(c.start)<at && seconds(c.start)+c.trimEnd-c.trimStart>at).length;
-  if(target.clips.length+startsInside+1>128)return notify("Esta pista no tiene espacio para más clips.");
+  // A new slice can start at each distinct old start before the punch
+  // ends. An old end replaces a region already counted in the track.
+  const starts=new Set(target.clips.map(c=>seconds(c.start)).filter(s=>s>at && s<end));
+  for(const c of target.clips)starts.delete(seconds(c.start)+(c.trimEnd-c.trimStart));
+  if(target.clips.length+startsInside+starts.size+1>128)return notify("Esta pista no tiene espacio para más clips.");
   let n=1;
   const names=new Set([...assets.values()].map(a=>a.name));
   while(names.has("Toma "+n+".wav"))n++;
@@ -998,14 +1285,21 @@ async function toggleRecord(cancel=false) {
     // or accumulated rounding error at the boundary, even in background tabs.
     const backing=cycle?await renderAudio(project,{start:at,end},ctx.sampleRate,take.trackId):null;
     signal.throwIfAborted();
-    const when=Math.ceil((ctx.currentTime+.10)*ctx.sampleRate)/ctx.sampleRate;
+    const preRoll=countIn?PRE_ROLL_SECONDS:0;
+    const preWhen=Math.ceil((ctx.currentTime+.10)*ctx.sampleRate)/ctx.sampleRate;
+    const when=Math.round((preWhen+preRoll)*ctx.sampleRate)/ctx.sampleRate;
+    take.preRoll=preRoll;
+    take.preWhen=preWhen;
     take.when=when;
     take.envelopePass=0;
     take.captured=0;
     anchor=when-at;
+    const audioPreStart=Math.max(0,at-preRoll);
+    const audioPreWhen=Math.round((when-(at-audioPreStart))*ctx.sampleRate)/ctx.sampleRate;
     if(backing){
       take.passFrames=backing.length;
       take.period=take.passFrames/ctx.sampleRate;
+      if(preRoll>0 && audioPreStart<at) schedule(audioPreStart,at,audioPreWhen);
       const source=ctx.createBufferSource();
       source.buffer=backing;
       source.loop=true;
@@ -1013,8 +1307,15 @@ async function toggleRecord(cancel=false) {
       take.backing=source;
       source.start(when);
       source.stop(when+600);
+    }else if(preRoll>0 && audioPreStart<at){
+      schedule(audioPreStart,end,audioPreWhen,take.trackId);
+      schedule(audioPreStart,at,audioPreWhen,null,take.trackId);
     }else schedule(at,end,when,take.trackId);
-    $("info").textContent="● "+take.name+" · Espacio para terminar · Esc para cancelar";
+    if(preRoll>0 && !hasAudibleAudio(audioPreStart,at))
+      take.clicks=scheduleCountClicks(preWhen,PRE_ROLL_SECONDS);
+    $("info").textContent=preRoll>0
+      ?"Pre-roll 1/4 · Graba en "+preRoll.toFixed(1)+" s · Esc para cancelar"
+      :"● "+take.name+" · Espacio para terminar · Esc para cancelar";
     notify("");
     liveRow(take);
     take.started=true;
@@ -1044,6 +1345,10 @@ async function toggleRecord(cancel=false) {
   }catch(e){error=e;}
   finally{
     cancelAnimationFrame(take.frame);
+    document.body.classList.remove("preroll");
+    if($("countOverlay"))$("countOverlay").hidden=true;
+    take.punchMark?.remove();
+    for(const {osc,gain} of take.clicks || []){try{osc.stop();}catch{}osc.disconnect();gain.disconnect();}
     if(take.backing){take.backing.stop();take.backing.disconnect();}
     take.mic?.dispose();
     stop(at);
@@ -1068,10 +1373,20 @@ async function toggleRecord(cancel=false) {
 $("record").onclick=()=>toggleRecord();
 window.addEventListener("pagehide",()=>recording?.controller.abort());
 
-// All passes reference one lossless recording. Comping a split only changes
-// that fragment's source offset, never the neighboring region or its timing.
+// Read both legacy single-WAV loops and multi-recording take folders.
 function validateTakes(clip,duration) {
   const {period,count,index,partial,restoreEnd}=clip.takes;
+  const sources=clip.takes.sources;
+  if(sources!==undefined){
+    const source=sources?.[index];
+    if(!Array.isArray(sources)||sources.length!==count||count<2||!Number.isInteger(index)||
+       !Number.isFinite(period)||period<.001||period>600||!source||source.assetId!==clip.assetId||
+       clip.trimStart<source.trimStart-.001||clip.trimEnd>source.trimEnd+.001||
+       sources.some(s=>!Number.isFinite(s.trimStart)||s.trimStart<0||!Number.isFinite(s.trimEnd)||
+         s.trimEnd-s.trimStart<.00099||s.trimEnd-s.trimStart>period+.001))
+      throw Error("Fuentes de tomas inválidas.");
+    return;
+  }
   if(!Number.isFinite(period)||period<.049||!Number.isInteger(count)||count<2||
      !Number.isInteger(index)||index<0||index>=count||typeof partial!=="boolean"||
      (count-Number(partial))*period>duration+.001||(count-1)*period>=duration||
@@ -1080,6 +1395,8 @@ function validateTakes(clip,duration) {
     throw Error("Carpeta de tomas inválida.");
 }
 function takeBounds(c,index=c.takes?.index){
+  const source=c.takes?.sources?.[index];
+  if(source)return [source.trimStart,source.trimEnd];
   const duration=assets.get(c.assetId).buffer.duration;
   if(!c.takes)return [0,duration];
   const p=c.takes.period;
@@ -1087,16 +1404,19 @@ function takeBounds(c,index=c.takes?.index){
 }
 function takeLabel(c,i){
   const t=c.takes;
-  return "Toma "+(i+1)+" / "+t.count+(t.partial&&i===t.count-1?" · parcial":"");
+  const source=t.sources?.[i];
+  const partial=source?source.trimEnd-source.trimStart<t.period-.000001:t.partial&&i===t.count-1;
+  const tag=typeof source?.label==="string"&&source.label.trim()?" · "+source.label.trim().slice(0,32):"";
+  return "Toma "+(i+1)+" / "+t.count+tag+(partial?" · parcial":"");
 }
 function takeControl(track,c){
   const picker=document.createElement("span");
   picker.className="take-control";
   picker.innerHTML='<button title="Toma anterior" aria-label="Toma anterior">‹</button><select aria-label="Elegir toma"></select><button title="Toma siguiente" aria-label="Toma siguiente">›</button>';
   picker.dataset.clip=c.id;
-  const {index,count,period}=c.takes;
-  const offset=Math.max(0,c.trimStart-index*period);
-  const finish=c.takes.restoreEnd??(c.trimEnd-index*period);
+  const {index,count}=c.takes;
+  const offset=passOffset(c);
+  const finish=c.takes.restoreEnd??(offset+c.trimEnd-c.trimStart);
   const [prev,menu,next]=picker.children;
   const available=i=>{
     if(i<0||i>=count)return false;
@@ -1108,6 +1428,7 @@ function takeControl(track,c){
     change(state=>{
       const target=state.tracks.find(t=>t.id===track.id).clips.find(x=>x.id===c.id);
       const [a,b]=takeBounds(c,i);
+      target.assetId=passAsset(c,i);
       target.trimStart=a+offset;
       target.trimEnd=Math.min(b,a+finish);
       target.takes.index=i;
@@ -1399,7 +1720,7 @@ $("comparePasses").onclick=()=>{
 // both cuts. A short final pass can only replace the audio it contains.
 function usePass(c,index,left,right){
   if(index===c.takes.index || busy || gesture || selected!==c.id)return;
-  const length=c.trimEnd-c.trimStart,offset=c.trimStart-c.takes.index*c.takes.period;
+  const length=c.trimEnd-c.trimStart,offset=passOffset(c);
   const [a,b]=takeBounds(c,index);
   if(left<.003)left=0;
   if(length-right<.003 && b-a-offset>=length-.000001)right=length;
@@ -1415,6 +1736,7 @@ function usePass(c,index,left,right){
     }
     const track=(data===project?next.tracks:data.tracks).find(t=>t.id===activeTrack);
     const piece=track.clips.find(x=>x.id===id);
+    piece.assetId=passAsset(c,index);
     piece.trimStart=Math.max(a,a+offset+left);
     piece.trimEnd=Math.min(b,a+offset+right);
     piece.takes.index=index;
@@ -1427,8 +1749,8 @@ function usePass(c,index,left,right){
   });
 }
 function showPasses(c){
-  const panel=$("passes"),list=$("passList"),asset=assets.get(c.assetId);
-  const length=c.trimEnd-c.trimStart,offset=c.trimStart-c.takes.index*c.takes.period;
+  const panel=$("passes"),list=$("passList");
+  const length=c.trimEnd-c.trimStart,offset=passOffset(c);
   panel.hidden=false;
   $("comparePasses").setAttribute("aria-expanded","true");
   $("passTitle").textContent=c.name+" · "+length.toFixed(2)+" s";
@@ -1449,12 +1771,16 @@ function showPasses(c){
     row.className="passRow"+(i===c.takes.index?" active":"");
     row.innerHTML='<button></button><div class="passWave"><canvas></canvas><i hidden></i></div>';
     const button=row.firstChild,wave=row.lastChild,canvas=wave.firstChild,mark=wave.lastChild;
-    button.textContent=(i===c.takes.index?"✓ ":"")+"Toma "+(i+1)+(available<length-.000001?" · parcial":"");
+    const source=c.takes.sources?.[i];
+    const tag=typeof source?.label==="string"&&source.label.trim()?" · "+source.label.trim().slice(0,24):"";
+    button.textContent=(i===c.takes.index?"✓ ":"")+"Toma "+(i+1)+tag+(available<length-.000001?" · parcial":"");
+    button.title=button.textContent;
     button.disabled=available<.003;
     button.onclick=()=>usePass(c,i,0,available);
     list.append(row);
     canvas.style.width=100*available/length+"%";
     if(button.disabled)continue;
+    const asset=assets.get(passAsset(c,i));
     const ratio=asset.peaks.length/asset.buffer.duration;
     canvas.paint=()=>draw(canvas,asset.peaks.subarray(Math.floor((a+offset)*ratio),Math.ceil((a+offset+available)*ratio)),i===c.takes.index?"#b7a3ff":"#83869b");
     passObserver.observe(canvas);
@@ -1552,3 +1878,650 @@ window.workspaceAgent=Object.freeze({
     }catch(error){if($("keepEdit").onclick===accept)finish(false);throw error;}
   }
 });
+
+if($("notesPane")){
+  const pane=$("notesPane"), view=$("notesView"), input=$("notesInput"),
+        toggle=$("toggleNotes"), modeBtn=$("notesMode"), resizer=$("notesResize");
+  const PLACEHOLDER="Escribe letras, tiempos (ej. 5:42.9) o rangos (ej. 5:40 – 5:56)…";
+  let text="", frontmatter="", lines=[""], activeLine=-1, activeEditor=null,
+      sourceMode=false, fontSize=14, pendingClick=null, suppressBlur=false;
+  let history=[], future=[], lastSnapAt=0, lastSnapLine=-1;
+  try{
+    const savedSize=Number(localStorage.getItem("simple-daw-notes-size"));
+    if(savedSize>=11 && savedSize<=24)fontSize=savedSize;
+    const savedW=Number(localStorage.getItem("simple-daw-notes-width"));
+    if(savedW>=240 && savedW<=760)pane.style.setProperty("--notes-w",savedW+"px");
+  }catch{}
+  pane.style.setProperty("--notes-size",fontSize+"px");
+
+  function splitDoc(raw){
+    const s=typeof raw==="string"?raw:"";
+    const m=s.match(/^(---\r?\n[\s\S]*?\r?\n---\r?\n*)/);
+    frontmatter=m?m[1]:"";
+    const body=m?s.slice(m[1].length):s;
+    lines=body.length?body.split(/\r?\n/):[""];
+  }
+  function joinDoc(){
+    const body=lines.join("\n");
+    return (!frontmatter && !body)?"":frontmatter+body;
+  }
+  function syncText(dirtyMark=true){
+    text=joinDoc();
+    input.value=text;
+    if(dirtyMark && typeof markDirty==="function")markDirty();
+  }
+  function snapshot(pos){
+    return {lines:lines.slice(),activeLine,pos:pos??(activeEditor?activeEditor.selectionStart:0)};
+  }
+  function pushHistory(force=false,pos){
+    const now=Date.now();
+    if(!force && activeLine===lastSnapLine && now-lastSnapAt<600)return;
+    history.push(snapshot(pos));
+    if(history.length>100)history.shift();
+    future=[];
+    lastSnapAt=now;
+    lastSnapLine=activeLine;
+  }
+  function restoreSnap(snap){
+    lines=snap.lines.length?snap.lines.slice():[""];
+    syncText(true);
+    activeLine=-1;activeEditor=null;
+    renderAll();
+    if(snap.activeLine>=0 && snap.activeLine<lines.length){
+      openLine(snap.activeLine,Math.min(snap.pos,lines[snap.activeLine].length));
+    }
+  }
+  function parseStamp(s){
+    const parts=s.split(":");
+    return Number(parts[0])*60+Number(parts[1]);
+  }
+  function makeStampNode(tok){
+    if(/[–-]/.test(tok)){
+      const [a,b]=tok.split(/[–-]/).map(x=>parseStamp(x.trim()));
+      if(Number.isFinite(a) && Number.isFinite(b) && b>a){
+        const btn=document.createElement("button");
+        btn.type="button";btn.className="note-range";btn.textContent=tok;
+        btn.title="Marcar bucle y saltar a "+tok;
+        btn.onpointerdown=btn.onmousedown=e=>e.stopPropagation();
+        btn.onclick=e=>{
+          e.stopPropagation();
+          if(!duration)return;
+          const s=Math.min(a,duration), en=Math.min(b,duration);
+          if(en>s+.05)setLoop({start:s,end:en},true);
+          seek(s);
+          main.scrollLeft=Math.max(0,s*scale-48);
+        };
+        return btn;
+      }
+    }else{
+      const t=parseStamp(tok);
+      if(Number.isFinite(t)){
+        const btn=document.createElement("button");
+        btn.type="button";btn.className="note-cue";btn.textContent=tok;
+        btn.title="Ir a "+tok;
+        btn.onpointerdown=btn.onmousedown=e=>e.stopPropagation();
+        btn.onclick=e=>{
+          e.stopPropagation();
+          if(!duration)return;
+          const target=Math.min(t,duration);
+          seek(target);
+          main.scrollLeft=Math.max(0,target*scale-64);
+        };
+        return btn;
+      }
+    }
+    return null;
+  }
+  const RANGE_EXACT=/^\d{1,2}:\d{2}(?:\.\d{1,2})?\s*[–-]\s*\d{1,2}:\d{2}(?:\.\d{1,2})?$/;
+  const CUE_EXACT=/^\d{1,2}:\d{2}(?:\.\d{1,2})?$/;
+  function appendInline(el, line){
+    const re=/(`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*|\b\d{1,2}:\d{2}(?:\.\d{1,2})?\s*[–-]\s*\d{1,2}:\d{2}(?:\.\d{1,2})?\b|\b\d{1,2}:\d{2}(?:\.\d{1,2})?\b|\[[^\]\n]{1,64}\])/g;
+    let last=0, m;
+    while((m=re.exec(line))){
+      if(m.index>last)el.append(line.slice(last,m.index));
+      const tok=m[0];
+      if(tok.startsWith("`") && tok.endsWith("`")){
+        const inner=tok.slice(1,-1).trim();
+        if(inner==="|"){
+          const bar=document.createElement("span");
+          bar.className="note-bar";bar.textContent="|";
+          el.append(bar);
+        }else if(RANGE_EXACT.test(inner) || CUE_EXACT.test(inner)){
+          el.append(makeStampNode(inner)||inner);
+        }else{
+          const code=document.createElement("span");
+          code.className="note-code";code.textContent=tok.slice(1,-1);
+          el.append(code);
+        }
+      }else if(tok.startsWith("**") && tok.endsWith("**") && tok.length>4){
+        const b=document.createElement("strong");
+        appendInline(b,tok.slice(2,-2));
+        el.append(b);
+      }else if(tok.startsWith("*") && tok.endsWith("*") && tok.length>2){
+        const em=document.createElement("em");
+        appendInline(em,tok.slice(1,-1));
+        el.append(em);
+      }else if(tok.startsWith("[")){
+        const s=document.createElement("span");
+        s.className="note-role";s.textContent=tok;
+        el.append(s);
+      }else{
+        el.append(makeStampNode(tok)||tok);
+      }
+      last=re.lastIndex;
+    }
+    if(last<line.length)el.append(line.slice(last));
+  }
+  function classifyLine(raw){
+    const trimmed=raw.trim();
+    if(!trimmed)return {cls:"note-row note-gap",content:"",prefixLen:0,kind:"gap"};
+    if(trimmed==="---" || trimmed==="***")return {cls:"note-row note-hr",content:"",prefixLen:0,kind:"hr"};
+    if(trimmed.startsWith("```"))return {cls:"note-row note-fence",content:raw,prefixLen:0,kind:"fence"};
+    let m=raw.match(/^(\s*###+\s+)(.*)$/);
+    if(m)return {cls:"note-row note-h3",content:m[2],prefixLen:m[1].length,kind:"h3"};
+    m=raw.match(/^(\s*##\s+)(.*)$/);
+    if(m)return {cls:"note-row note-h2",content:m[2],prefixLen:m[1].length,kind:"h2"};
+    m=raw.match(/^(\s*#\s+)(.*)$/);
+    if(m)return {cls:"note-row note-h1",content:m[2],prefixLen:m[1].length,kind:"h1"};
+    m=raw.match(/^(\s*>\s?)(.*)$/);
+    if(m)return {cls:"note-row note-line note-meta",content:m[2],prefixLen:m[1].length,kind:"meta"};
+    return {cls:"note-row note-line",content:raw,prefixLen:0,kind:"line"};
+  }
+  function isDocEmpty(){
+    return lines.length===1 && !lines[0].trim();
+  }
+  function renderRowDisplay(row, idx){
+    const raw=lines[idx]??"";
+    const info=classifyLine(raw);
+    row.className=info.cls;
+    row.dataset.line=String(idx);
+    row.replaceChildren();
+    if(idx===0 && isDocEmpty())row.setAttribute("data-placeholder",PLACEHOLDER);
+    else row.removeAttribute("data-placeholder");
+    if(info.kind==="hr" || info.kind==="gap")return;
+    appendInline(row,info.content);
+  }
+  function autoSize(ed){
+    if(!ed)return;
+    ed.style.height="0px";
+    ed.style.height=Math.max(ed.scrollHeight,Math.ceil(fontSize*1.55))+"px";
+  }
+  let mirror=null;
+  function isOnVisualEdge(ed, edge){
+    const pos=ed.selectionStart;
+    if(pos!==ed.selectionEnd)return false;
+    if(!ed.value.length)return true;
+    const cs=getComputedStyle(ed);
+    const lh=parseFloat(cs.lineHeight)||fontSize*1.55;
+    if(ed.scrollHeight<=lh*1.55)return true;
+    if(!mirror){
+      mirror=document.createElement("div");
+      mirror.setAttribute("aria-hidden","true");
+      Object.assign(mirror.style,{position:"fixed",left:"-9999px",top:"0",visibility:"hidden",pointerEvents:"none",whiteSpace:"pre-wrap",wordBreak:"break-word"});
+      document.body.append(mirror);
+    }
+    mirror.style.width=ed.clientWidth+"px";
+    mirror.style.font=cs.font;
+    mirror.style.lineHeight=cs.lineHeight;
+    mirror.style.letterSpacing=cs.letterSpacing;
+    mirror.textContent=ed.value.slice(0,pos)+"\u200b";
+    const preH=mirror.offsetHeight;
+    if(edge==="top")return preH<=lh*1.35;
+    mirror.textContent=ed.value+"\u200b";
+    const fullH=mirror.offsetHeight;
+    return fullH-preH<lh*0.65;
+  }
+  function clickOffsetInRow(row, x, y){
+    let node=null, offset=0;
+    if(document.caretPositionFromPoint){
+      const p=document.caretPositionFromPoint(x,y);
+      if(p){node=p.offsetNode;offset=p.offset;}
+    }else if(document.caretRangeFromPoint){
+      const r=document.caretRangeFromPoint(x,y);
+      if(r){node=r.startContainer;offset=r.startOffset;}
+    }
+    if(!node || !row.contains(node))return Infinity;
+    let total=0;
+    if(node.nodeType===Node.TEXT_NODE){
+      const w=document.createTreeWalker(row,NodeFilter.SHOW_TEXT);
+      let cur;
+      while((cur=w.nextNode())){
+        if(cur===node)return total+offset;
+        total+=cur.nodeValue.length;
+      }
+      return total;
+    }
+    const stop=node.childNodes[offset]||null;
+    const w=document.createTreeWalker(row,NodeFilter.SHOW_TEXT);
+    let cur;
+    while((cur=w.nextNode())){
+      if(stop && (cur===stop || stop.contains(cur)))return total;
+      total+=cur.nodeValue.length;
+    }
+    return total;
+  }
+  function rowEl(idx){
+    return view.querySelector(`.note-row[data-line="${idx}"]`);
+  }
+  function reindexRows(){
+    let idx=0;
+    for(const child of view.children){
+      if(child.classList.contains("note-row"))child.dataset.line=String(idx++);
+    }
+  }
+  function closeLine(){
+    if(activeLine<0)return;
+    const prev=activeLine, ed=activeEditor;
+    activeLine=-1;
+    activeEditor=null;
+    suppressBlur=true;
+    if(ed && document.activeElement===ed)ed.blur();
+    const row=rowEl(prev);
+    if(row && prev<lines.length)renderRowDisplay(row,prev);
+    suppressBlur=false;
+  }
+  function openLine(idx, pos=Infinity){
+    if(sourceMode)return;
+    if(idx<0 || idx>=lines.length)return;
+    if(activeLine===idx && activeEditor){
+      const clamped=Math.max(0,Math.min(lines[idx].length,pos));
+      activeEditor.focus({preventScroll:true});
+      activeEditor.setSelectionRange(clamped,clamped);
+      return;
+    }
+    suppressBlur=true;
+    const old=activeLine;
+    activeLine=idx;
+    if(old>=0 && old<lines.length){
+      const oldRow=rowEl(old);
+      if(oldRow)renderRowDisplay(oldRow,old);
+    }
+    const row=rowEl(idx);
+    if(!row){suppressBlur=false;activeLine=-1;return;}
+    const raw=lines[idx];
+    const info=classifyLine(raw);
+    row.className=info.cls+" is-editing";
+    row.removeAttribute("data-placeholder");
+    row.replaceChildren();
+    const ed=document.createElement("textarea");
+    ed.className="note-editor";
+    ed.rows=1;
+    ed.spellcheck=false;
+    ed.setAttribute("aria-label","Línea "+(idx+1));
+    if(idx===0 && isDocEmpty())ed.placeholder=PLACEHOLDER;
+    ed.value=raw;
+    row.append(ed);
+    activeEditor=ed;
+    autoSize(ed);
+    const clamped=Math.max(0,Math.min(raw.length,pos));
+    ed.focus({preventScroll:true});
+    ed.setSelectionRange(clamped,clamped);
+    suppressBlur=false;
+
+    ed.oninput=()=>{
+      pushHistory(false,Math.max(0,ed.selectionStart-1));
+      lines[activeLine]=ed.value;
+      const nextInfo=classifyLine(ed.value);
+      row.className=nextInfo.cls+" is-editing";
+      autoSize(ed);
+      syncText(true);
+    };
+    ed.onpaste=e=>{
+      const clip=e.clipboardData?.getData("text/plain");
+      if(!clip || !/\r?\n/.test(clip))return;
+      e.preventDefault();
+      pushHistory(true,ed.selectionStart);
+      const parts=clip.split(/\r?\n/);
+      const s=ed.selectionStart, en=ed.selectionEnd;
+      const before=ed.value.slice(0,s), after=ed.value.slice(en);
+      const inserted=[before+parts[0],...parts.slice(1,-1),parts[parts.length-1]+after];
+      const targetLine=activeLine+inserted.length-1;
+      const targetPos=parts[parts.length-1].length;
+      lines.splice(activeLine,1,...inserted);
+      syncText(true);
+      activeLine=-1;activeEditor=null;
+      renderAll();
+      openLine(targetLine,targetPos);
+    };
+    ed.onkeydown=e=>{
+      const mod=e.metaKey||e.ctrlKey;
+      if(mod && e.key.toLowerCase()==="z"){
+        e.preventDefault();e.stopPropagation();
+        if(e.shiftKey){
+          if(future.length){history.push(snapshot());restoreSnap(future.pop());}
+        }else if(history.length){
+          future.push(snapshot());restoreSnap(history.pop());
+        }
+        return;
+      }
+      if(mod && e.key.toLowerCase()==="y"){
+        e.preventDefault();e.stopPropagation();
+        if(future.length){history.push(snapshot());restoreSnap(future.pop());}
+        return;
+      }
+      if(e.key==="Escape" && !recording){
+        e.preventDefault();e.stopPropagation();
+        closeLine();
+        return;
+      }
+      if(e.key==="Enter" && !e.shiftKey){
+        e.preventDefault();
+        pushHistory(true,ed.selectionStart);
+        const s=ed.selectionStart, en=ed.selectionEnd;
+        const before=ed.value.slice(0,s), after=ed.value.slice(en);
+        const cur=activeLine;
+        lines[cur]=before;
+        lines.splice(cur+1,0,after);
+        syncText(true);
+        const newRow=document.createElement("div");
+        renderRowDisplay(newRow,cur+1);
+        row.after(newRow);
+        reindexRows();
+        openLine(cur+1,0);
+        return;
+      }
+      if(e.key==="Backspace" && ed.selectionStart===0 && ed.selectionEnd===0 && activeLine>0){
+        e.preventDefault();
+        pushHistory(true,0);
+        const cur=activeLine;
+        const prevLen=lines[cur-1].length;
+        lines[cur-1]+=ed.value;
+        lines.splice(cur,1);
+        syncText(true);
+        suppressBlur=true;
+        row.remove();
+        activeLine=-1;activeEditor=null;
+        reindexRows();
+        suppressBlur=false;
+        openLine(cur-1,prevLen);
+        return;
+      }
+      if(e.key==="Delete" && ed.selectionStart===ed.value.length && ed.selectionEnd===ed.value.length && activeLine<lines.length-1){
+        e.preventDefault();
+        pushHistory(true,ed.selectionStart);
+        const cur=activeLine, keepPos=ed.value.length;
+        const nextRow=rowEl(cur+1);
+        lines[cur]+=lines[cur+1];
+        lines.splice(cur+1,1);
+        syncText(true);
+        if(nextRow)nextRow.remove();
+        reindexRows();
+        ed.value=lines[cur];
+        ed.setSelectionRange(keepPos,keepPos);
+        autoSize(ed);
+        return;
+      }
+      if(e.key==="ArrowUp" && activeLine>0 && isOnVisualEdge(ed,"top")){
+        e.preventDefault();
+        const col=ed.selectionStart;
+        openLine(activeLine-1,Math.min(col,lines[activeLine-1].length));
+        return;
+      }
+      if(e.key==="ArrowDown" && activeLine<lines.length-1 && isOnVisualEdge(ed,"bottom")){
+        e.preventDefault();
+        const col=ed.selectionStart;
+        openLine(activeLine+1,Math.min(col,lines[activeLine+1].length));
+        return;
+      }
+      if(e.key==="ArrowLeft" && ed.selectionStart===0 && ed.selectionEnd===0 && activeLine>0){
+        e.preventDefault();
+        openLine(activeLine-1,lines[activeLine-1].length);
+        return;
+      }
+      if(e.key==="ArrowRight" && ed.selectionStart===ed.value.length && ed.selectionEnd===ed.value.length && activeLine<lines.length-1){
+        e.preventDefault();
+        openLine(activeLine+1,0);
+      }
+    };
+    ed.onblur=()=>{
+      if(suppressBlur)return;
+      closeLine();
+    };
+  }
+  function renderAll(){
+    view.replaceChildren();
+    for(let i=0;i<lines.length;i++){
+      const div=document.createElement("div");
+      renderRowDisplay(div,i);
+      view.append(div);
+    }
+    const tail=document.createElement("div");
+    tail.className="note-tail";
+    view.append(tail);
+  }
+  view.addEventListener("mousedown",e=>{
+    pendingClick=null;
+    if(e.button!==0 || sourceMode)return;
+    if(e.target.closest(".note-cue,.note-range,.note-editor"))return;
+    const row=e.target.closest(".note-row");
+    if(row){
+      const idx=Number(row.dataset.line);
+      const info=classifyLine(lines[idx]||"");
+      const visOff=clickOffsetInRow(row,e.clientX,e.clientY);
+      const rawOff=Number.isFinite(visOff)?Math.min((lines[idx]||"").length,visOff+info.prefixLen):Infinity;
+      pendingClick={idx,pos:rawOff};
+    }else if(e.target===view || e.target.classList.contains("note-tail")){
+      pendingClick={tail:true};
+    }
+  });
+  view.addEventListener("click",e=>{
+    if(sourceMode)return;
+    if(e.target.closest(".note-cue,.note-range,.note-editor"))return;
+    const sel=window.getSelection();
+    if(sel && !sel.isCollapsed){pendingClick=null;return;}
+    const click=pendingClick;
+    pendingClick=null;
+    if(click && click.tail){
+      const last=lines.length-1;
+      if(lines[last].trim()){
+        pushHistory(true);
+        lines.push("");
+        syncText(true);
+        const newRow=document.createElement("div");
+        renderRowDisplay(newRow,last+1);
+        const tail=view.querySelector(".note-tail");
+        if(tail)tail.before(newRow);else view.append(newRow);
+        reindexRows();
+        openLine(last+1,0);
+      }else{
+        openLine(last,0);
+      }
+      return;
+    }
+    if(click && Number.isInteger(click.idx)){
+      openLine(click.idx,click.pos);
+      return;
+    }
+    const row=e.target.closest(".note-row");
+    if(row){
+      const idx=Number(row.dataset.line);
+      openLine(idx,Infinity);
+    }
+  });
+
+  document.addEventListener("pointerdown",e=>{
+    if(!pane.contains(e.target)){
+      if(activeLine>=0)closeLine();
+      if(document.activeElement===input)input.blur();
+    }else if(e.target.closest?.(".note-cue,.note-range")){
+      if(activeLine>=0)closeLine();
+    }
+  },true);
+
+  function setOpen(open){
+    pane.hidden=!open;
+    toggle.setAttribute("aria-pressed",String(open));
+    if(open && !sourceMode){
+      if(!view.children.length)renderAll();
+      if(isDocEmpty())openLine(0,0);
+    }
+    requestAnimationFrame(()=>{
+      if(activeEditor)autoSize(activeEditor);
+      if(duration)layout();
+    });
+  }
+  function setMode(rawMode){
+    sourceMode=!!rawMode;
+    if(sourceMode){
+      closeLine();
+      input.value=text;
+    }else{
+      splitDoc(input.value);
+      text=joinDoc();
+      renderAll();
+    }
+    view.hidden=sourceMode;
+    input.hidden=!sourceMode;
+    modeBtn.textContent=sourceMode?"Vista":"Fuente";
+    modeBtn.setAttribute("aria-pressed",String(sourceMode));
+    if(sourceMode)input.focus();
+  }
+  function bumpFont(delta){
+    fontSize=C.clamp(fontSize+delta,11,24);
+    pane.style.setProperty("--notes-size",fontSize+"px");
+    if(activeEditor)autoSize(activeEditor);
+    try{localStorage.setItem("simple-daw-notes-size",String(fontSize));}catch{}
+  }
+  toggle.onclick=()=>setOpen(pane.hidden);
+  $("closeNotes").onclick=()=>{closeLine();setOpen(false);};
+  modeBtn.onclick=()=>setMode(!sourceMode);
+  $("notesSmaller").onclick=()=>bumpFont(-1);
+  $("notesLarger").onclick=()=>bumpFont(+1);
+  input.oninput=()=>{
+    text=input.value;
+    splitDoc(text);
+    if(typeof markDirty==="function")markDirty();
+  };
+  resizer.onpointerdown=e=>{
+    e.preventDefault();
+    pane.classList.add("resizing");
+    const startX=e.clientX, startW=pane.offsetWidth;
+    const move=ev=>{
+      const w=C.clamp(Math.round(startW+(startX-ev.clientX)),240,Math.min(760,Math.round(window.innerWidth*.6)));
+      pane.style.setProperty("--notes-w",w+"px");
+      if(activeEditor)autoSize(activeEditor);
+      try{localStorage.setItem("simple-daw-notes-width",String(w));}catch{}
+    };
+    const up=()=>{
+      pane.classList.remove("resizing");
+      window.removeEventListener("pointermove",move);
+      window.removeEventListener("pointerup",up);
+      if(duration)layout();
+    };
+    window.addEventListener("pointermove",move);
+    window.addEventListener("pointerup",up);
+  };
+  window.workspaceNotes={
+    get:()=>text,
+    load(nextText){
+      text=typeof nextText==="string"?nextText:"";
+      splitDoc(text);
+      input.value=text;
+      activeLine=-1;activeEditor=null;history=[];future=[];
+      if(sourceMode)setMode(false);
+      else renderAll();
+      if(text.trim())setOpen(true);
+      else setOpen(false);
+    }
+  };
+  renderAll();
+}
+if($("mixes")){
+  const bar=$("mixes");
+  let groups=[], bindings=[];
+  function resolveIds(ids){
+    const byId=new Map(project.tracks.map(t=>[t.id,t]));
+    return (ids||[]).map(id=>byId.get(id)).filter(Boolean);
+  }
+  function isOptionActive(opt){
+    const on=resolveIds(opt.on), off=resolveIds(opt.off);
+    return on.length>0 && on.every(t=>!t.mute) && off.every(t=>t.mute);
+  }
+  function applyOption(opt){
+    if(busy || gesture || recording)return false;
+    const on=resolveIds(opt.on), off=resolveIds(opt.off);
+    if(!on.length && !off.length)return false;
+    const transferSolo=off.some(t=>t.solo) && !on.some(t=>t.solo);
+    const changed=on.some(t=>t.mute || (transferSolo && !t.solo))
+      || off.some(t=>!t.mute || t.solo);
+    if(!changed)return false;
+    rememberEdit();
+    for(const t of on){
+      t.mute=false;
+      if(transferSolo)t.solo=true;
+    }
+    for(const t of off){
+      t.mute=true;
+      t.solo=false;
+    }
+    for(const t of [...on,...off]){
+      const row=$(t.id);
+      if(!row)continue;
+      const [m,s]=row.querySelectorAll(".tools button");
+      if(m)m.setAttribute("aria-pressed",String(t.mute));
+      if(s)s.setAttribute("aria-pressed",String(t.solo));
+    }
+    markDirty();
+    levels();
+    return true;
+  }
+  function sync(){
+    for(const {button,opt} of bindings){
+      const hasTracks=resolveIds(opt.on).length>0 || resolveIds(opt.off).length>0;
+      button.disabled=!hasTracks;
+      button.setAttribute("aria-pressed",String(hasTracks && isOptionActive(opt)));
+    }
+  }
+  function draw(){
+    bar.replaceChildren();
+    bindings=[];
+    bar.hidden=!groups.length;
+    for(const g of groups){
+      const wrap=document.createElement("div");
+      wrap.className="mix-group";
+      wrap.setAttribute("role","group");
+      wrap.setAttribute("aria-label",g.label);
+      const lbl=document.createElement("span");
+      lbl.className="mix-label";
+      lbl.textContent=g.label;
+      wrap.append(lbl);
+      for(const opt of g.options){
+        const btn=document.createElement("button");
+        btn.type="button";
+        btn.className="mix-btn";
+        btn.setAttribute("aria-pressed","false");
+        if(opt.color)btn.style.setProperty("--tone",opt.color);
+        btn.title=g.label+": "+opt.label+(opt.key?" (Tecla "+opt.key+")":"");
+        if(opt.key){
+          const k=document.createElement("span");
+          k.className="mix-key";
+          k.textContent=opt.key;
+          btn.append(k);
+        }
+        btn.append(document.createTextNode(opt.label));
+        btn.onclick=()=>applyOption(opt);
+        wrap.append(btn);
+        bindings.push({button:btn,opt});
+      }
+      bar.append(wrap);
+    }
+    sync();
+  }
+  document.addEventListener("keydown",e=>{
+    if(bar.hidden || e.metaKey || e.ctrlKey || e.altKey)return;
+    if(document.querySelector("dialog[open]") || e.target?.matches?.("input,textarea,select,[contenteditable]"))return;
+    const hit=bindings.find(b=>b.opt.key===e.key);
+    if(!hit || hit.button.disabled)return;
+    e.preventDefault();
+    applyOption(hit.opt);
+  });
+  window.workspaceMixes={
+    get:()=>C.copy(groups),
+    load(nextGroups){
+      groups=Array.isArray(nextGroups)?C.copy(nextGroups):[];
+      draw();
+    },
+    sync,
+    apply:applyOption,
+  };
+}

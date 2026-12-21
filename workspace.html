@@ -27,16 +27,21 @@
     <button id="home" title="Volver al inicio (Inicio)" disabled><svg viewBox="0 0 24 24"><path d="M5 5v14"/><path fill="currentColor" d="M19 5 9 12l10 7Z"/></svg></button>
     <button id="play" title="Reproducir (Espacio)" disabled><svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M7 4 20 12 7 20Z"/><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg></button>
     <button id="record" aria-pressed="false" aria-label="Grabar" title="Grabar en la pista seleccionada (R)"><span></span></button>
+    <button id="countIn" type="button" aria-pressed="false" aria-label="Pre-roll 1234 (4 s)" title="Pre-roll 1234 · Retrocede 4 s antes de grabar">1234</button>
     <button id="cycle" title="Bucle (C) · Arrastra en la regla para marcar un tramo" aria-pressed="false" disabled><svg viewBox="0 0 24 24"><path d="M3 12V9q0-3 3-3h14l-3-3m3 3-3 3M21 12v3q0 3-3 3H4l3 3m-3-3 3-3"/></svg></button>
     <output id="clock">00:00.000</output><small id="destination"></small>
   </div>
   <div class="fileButtons">
+  <button id="toggleNotes" aria-pressed="false" aria-controls="notesPane" title="Notas y letra" aria-label="Notas y letra"><svg viewBox="0 0 24 24"><path d="M5 4h14v16H5zM9 9h6M9 13h6M9 17h4"/></svg></button>
   <button id="settings" title="Ajustes de audio" aria-label="Ajustes de audio" aria-haspopup="dialog"><svg viewBox="0 0 24 24"><path d="M3 6h4m4 0h10M3 12h11m4 0h3M3 18h6m4 0h8"/><circle cx="9" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="11" cy="18" r="2"/></svg></button>
   <button id="save" title="Guardar proyecto (⌘S)">Guardar</button>
   <button id="export" title="Exportar mezcla WAV">Exportar</button>
   <button class="primary" id="add"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Importar audio</button></div>
   <input id="files" hidden type="file" multiple accept="audio/*,.wav,.mp3,.m4a,.flac,.aiff">
 </header>
+<div id="mixes" hidden role="toolbar" aria-label="Cambiar mezclas rápidas"></div>
+<div id="stage">
+<div id="mainWrap">
 <main>
   <div id="sheet">
     <div id="scale"><div class="side" id="count"><span id="total">Pistas</span><button id="newTrack" title="Crear pista vacía">＋ Pista</button></div><div id="ticks" title="Clic para posicionar · Arrastra para repetir"><div id="marks"></div><div id="range" hidden><i data-edge="start"></i><i data-edge="end"></i></div></div></div>
@@ -49,6 +54,24 @@
     <span>o haz clic para elegir archivos</span>
   </button>
 </main>
+<div id="sideResize" role="separator" aria-orientation="vertical" aria-label="Ancho del panel de pistas" aria-valuemin="110" aria-valuemax="480" aria-valuenow="194" title="Arrastra para ajustar el ancho · Doble clic para restablecer"></div>
+<div id="countOverlay" hidden aria-live="polite"></div>
+</div>
+<aside id="notesPane" hidden aria-label="Notas y letra">
+  <div id="notesResize" aria-hidden="true"></div>
+  <div class="notesHead">
+    <strong>Notas y letra</strong>
+    <div class="notesTools">
+      <button id="notesMode" type="button" aria-pressed="false" title="Ver o editar todo en texto plano (Markdown)">Fuente</button>
+      <button id="notesSmaller" type="button" title="Reducir texto" aria-label="Reducir texto">A−</button>
+      <button id="notesLarger" type="button" title="Agrandar texto" aria-label="Agrandar texto">A+</button>
+      <button id="closeNotes" type="button" title="Ocultar notas" aria-label="Ocultar notas">×</button>
+    </div>
+  </div>
+  <div id="notesView"></div>
+  <textarea id="notesInput" hidden spellcheck="false" aria-label="Notas y letra del proyecto" placeholder="Escribe letras, tiempos (ej. 5:42.9) o rangos (ej. 5:40 – 5:56)…"></textarea>
+</aside>
+</div>
 <section id="passes" hidden aria-label="Combinar tomas">
   <div class="passTitle"><strong id="passTitle"></strong><span>Arrastra sobre una frase para usarla · Clic para elegir toda la toma</span><button id="closePasses" aria-label="Cerrar tomas">×</button></div>
   <div id="passList"></div>
@@ -65,6 +88,7 @@
   <label>Fade out<input type="range" id="fadeOut" min="0" max="1000"><span></span></label>
 </div>
 <div role="status" id="notice" hidden></div>
+<div id="diskSync" role="status" hidden><span id="diskSyncText">El proyecto cambió en disco</span><button id="diskReload" class="primary" type="button">Recargar</button><button id="diskDismiss" type="button" title="Ignorar por ahora" aria-label="Ignorar">×</button></div>
 <dialog id="review" aria-labelledby="reviewTitle">
   <h2 id="reviewTitle">Comparar frase</h2>
   <p id="reviewClip"></p>

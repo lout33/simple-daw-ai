@@ -32,7 +32,8 @@
       row.innerHTML='<span class="art" aria-hidden="true"></span><span class="details"><strong></strong><small></small></span><em></em>';
       row.querySelector("strong").textContent=item.name;
       const date=new Date(item.modified*1000).toLocaleDateString(undefined,{day:"numeric",month:"short",year:"numeric"});
-      row.querySelector("small").textContent=item.count+(item.count===1?" pista":" pistas")+" · "+date+" · "+item.id;
+      const scriptsMeta=item.scripts?" · "+item.scripts+(item.scripts===1?" script":" scripts"):"";
+      row.querySelector("small").textContent=item.count+(item.count===1?" pista":" pistas")+scriptsMeta+" · "+date+" · "+item.id;
       const current=item.id===folder?.id;
       row.querySelector("em").textContent=current?"Abierto":item.legacy?"Abrir copia":"Abrir";
       for(const [i,height] of [9,18,26,13,21].entries()){
@@ -87,6 +88,7 @@
   async function save(as,auto){
     clearTimeout(saveTimer);
     const fresh=as||!folder?.server;
+    const prevId=as&&folder?.server?folder.id:null;
     const name=fresh?prompt("Nombre del proyecto",project.name==="Sin título"?"":project.name+(as?" copia":""))?.trim():project.name;
     if(!name)return;
     const id=fresh?name.replace(/[/\\:\x00-\x1f]/g,"-").replace(/^\.+/,"").trim():folder.id;
@@ -106,11 +108,16 @@
         }
         entries.push({id:key,name:a.name,path:"assets/"+filename,size:a.blob.size,modified:a.modified||Date.now()});
       }
-      const raw=JSON.stringify({format:"simple-daw-workspace",version:1,project:data,range,cycle:enabled,assets:entries},null,2);
+      const notes=window.workspaceNotes?.get()||"";
+      const mixes=window.workspaceMixes?.get()||[];
+      const raw=JSON.stringify({format:"simple-daw-workspace",version:1,project:data,range,cycle:enabled,...(notes?{notes}:{}),...(mixes.length?{mixes}:{}),assets:entries},null,2);
       const hash=fresh?"new":Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(lastManifest))),v=>v.toString(16).padStart(2,"0")).join("");
-      await request(path(id,"project.json"),{method:"PUT",headers:{...headers,"X-Revision":hash},body:raw});
+      const manifestHeaders={...headers,"X-Revision":hash};
+      if(fresh&&prevId)manifestHeaders["X-Copy-Scripts-From"]=encodeURIComponent(prevId);
+      await request(path(id,"project.json"),{method:"PUT",headers:manifestHeaders,body:raw});
       for(const a of entries)Object.assign(assets.get(a.id),{filename:a.path.slice(7),modified:a.modified});
       folder=directory({id,name});lastManifest=raw;
+      await window.workspaceDiskSync?.reset(raw);
       if(version===revision){project.name=name;dirty=false;}else markDirty();
       history.replaceState(null,"","/?project="+encodeURIComponent(id));
       if(!auto)notify("Guardado en projects/"+id);
@@ -120,8 +127,11 @@
   function changed(dir){
     history.replaceState(null,"",dir?.server&&!dir.legacy?"/?project="+encodeURIComponent(dir.id):"/workspace.html");
   }
+  async function status(id){
+    return (await request(path(id,"status"))).json();
+  }
   try{await refresh();}catch{return;}
-  window.projectShelf={save,legacy,changed};
+  window.projectShelf={save,legacy,changed,status};
   $("browse").hidden=$("browseMenu").hidden=false;
   $("browse").onclick=$("browseMenu").onclick=$("refresh").onclick=show;
   $("dismiss").onclick=()=>dialog.close();
@@ -132,8 +142,6 @@
   filter.onkeydown=e=>{if(e.key==="Enter")list.firstElementChild?.click();};
   document.addEventListener("keydown",e=>{
     if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==="o"){e.preventDefault();show();}
-    if(!dialog.open && !e.metaKey&&!e.altKey&&!e.ctrlKey&&/^[1-4]$/.test(e.key))
-      $("versions").children[+e.key-1]?.click();
   });
   const id=new URLSearchParams(location.search).get("project");
   const item=items.find(x=>x.id===id);

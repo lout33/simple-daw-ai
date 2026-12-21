@@ -13,8 +13,9 @@ function markDirty() {
   revision++;
   dirty=true;
   fileStatus();
+  updateDiskBanner();
   clearTimeout(saveTimer);
-  if(folder) saveTimer=setTimeout(()=>saveProject(false,true),1300);
+  if(folder && !window.workspaceDiskSync?.isChanged()) saveTimer=setTimeout(()=>saveProject(false,true),1300);
 }
 async function existing(dir,name) {
   try {return await (await dir.getFileHandle(name)).getFile();}
@@ -26,9 +27,25 @@ async function write(dir,name,content) {
   try {await stream.write(content);await stream.close();}
   catch(error){await stream.abort().catch(()=>{});throw error;}
 }
+async function copyScriptsDir(srcRoot,dstRoot) {
+  let src;
+  try {src=await srcRoot.getDirectoryHandle("scripts");}
+  catch(error){if(error.name==="NotFoundError")return;throw error;}
+  if(typeof src.entries!=="function")return;
+  const dst=await dstRoot.getDirectoryHandle("scripts",{create:true});
+  async function walk(from,to) {
+    for await (const [name,handle] of from.entries()) {
+      if(name.startsWith(".") || name==="__pycache__" || /\.(pyc|pyo)$/i.test(name))continue;
+      if(handle.kind==="directory") await walk(handle,await to.getDirectoryHandle(name,{create:true}));
+      else if(handle.kind==="file") await write(to,name,await handle.getFile());
+    }
+  }
+  await walk(src,dst);
+}
 function* clipSources(clips) {
   for(const clip of clips) {
     yield clip;
+    if(clip.takes?.sources)yield* clip.takes.sources;
     if(clip.previous)yield* clipSources(clip.previous);
   }
 }
@@ -40,12 +57,12 @@ async function saveFolder(dir,expected,data,range,enabled) {
   if((previous?await previous.text():null)!==expected)
     throw Error("Ya existe otro proyecto o cambió en disco. Usa Guardar como en una carpeta nueva.");
   const media=await dir.getDirectoryHandle("assets",{create:true});
+  const same=folder && !folder.server && await dir.isSameEntry(folder);
   const entries=[];
   for(const id of used(data.tracks)) {
     const a=assets.get(id);
     const ext=a.name.match(/\.[a-z0-9]{1,8}$/i)?.[0]||".audio";
     let filename=a.filename||C.uid()+ext;
-    const same=folder && await dir.isSameEntry(folder);
     let stored=await existing(media,filename);
     if(stored && (!same || stored.size!==a.blob.size || stored.lastModified!==a.modified)) {
       filename=C.uid()+ext;
@@ -58,10 +75,14 @@ async function saveFolder(dir,expected,data,range,enabled) {
     }
     entries.push({id,name:a.name,path:"assets/"+filename,size:stored.size,modified:stored.lastModified});
   }
-  const json=JSON.stringify({format:"simple-daw-workspace",version:1,project:data,range,cycle:enabled,assets:entries},null,2);
+  const notes=window.workspaceNotes?.get()||"";
+  const mixes=window.workspaceMixes?.get()||[];
+  const payload={format:"simple-daw-workspace",version:1,project:data,range,cycle:enabled,...(notes?{notes}:{}),...(mixes.length?{mixes}:{}),assets:entries};
+  const json=JSON.stringify(payload,null,2);
   const current=await existing(dir,"project.json");
   if((current?await current.text():null)!==expected)throw Error("Proyecto modificado en otra ventana. Usa Guardar como.");
   await write(dir,"project.json",json);
+  if(folder && !same && !folder.server) await copyScriptsDir(folder,dir);
   for(const a of entries) Object.assign(assets.get(a.id),{filename:a.path.slice(7),modified:a.modified});
   return json;
 }
@@ -88,6 +109,7 @@ async function saveProject(as=false,auto=false) {
     if(!same && data.name==="Sin título")data.name=dir.name.slice(0,200);
     const json=await saveFolder(dir,same?lastManifest:null,data,loop,cycle);
     folder=dir;lastManifest=json;
+    await resetDiskSync(json);
     if(version===revision) {project.name=data.name;dirty=false;}
     else markDirty();
     if(!auto)notify("Guardado en "+dir.name+"/project.json");
@@ -104,6 +126,9 @@ async function readFolder(dir) {
   if(data.tracks.some(t=>t.kind!=="audio"))throw Error("Esta vista solo admite audio.");
   for(const track of data.tracks) for(const item of [track,...track.clips])
     if(!/^[0-9a-f-]{36}$/i.test(item.id))throw Error("Identificador de pista o clip inválido.");
+  if(doc.notes!==undefined && (typeof doc.notes!=="string" || doc.notes.length>200000))
+    throw Error("Notas inválidas.");
+  const mixes=validateMixes(doc.mixes);
   const r=doc.range;
   if(r && (!Number.isFinite(r.start)||!Number.isFinite(r.end)||r.start<0||r.end>600.00001||r.end-r.start<.04999))
     throw Error("Rango de bucle inválido.");
@@ -122,7 +147,31 @@ async function readFolder(dir) {
     if(c.takes)validateTakes(c,loaded.get(c.assetId).buffer.duration);
     if(c.trimEnd>loaded.get(c.assetId).buffer.duration+.005)throw Error("Audio más corto que el clip "+c.name);
   }
-  return {data,loaded,raw,range:r,enabled:!!(r&&doc.cycle)};
+  return {data,loaded,raw,range:r,enabled:!!(r&&doc.cycle),notes:doc.notes||"",mixes};
+}
+function validateMixes(mixes) {
+  if(mixes===undefined)return [];
+  if(!Array.isArray(mixes) || mixes.length>8)throw Error("Mezclas rápidas inválidas.");
+  const uuidRe=/^[0-9a-f-]{36}$/i, hexRe=/^#[0-9a-f]{6}$/i;
+  return mixes.map(g=>{
+    if(!g || typeof g!=="object" || typeof g.label!=="string" || !g.label.trim() || g.label.length>40)
+      throw Error("Grupo de mezcla inválido.");
+    if(!Array.isArray(g.options) || g.options.length<2 || g.options.length>8)
+      throw Error("Opciones de mezcla inválidas.");
+    const options=g.options.map(o=>{
+      if(!o || typeof o!=="object" || typeof o.label!=="string" || !o.label.trim() || o.label.length>40)
+        throw Error("Opción de mezcla inválida.");
+      const on=Array.isArray(o.on)?o.on:[], off=Array.isArray(o.off)?o.off:[];
+      if(!on.every(id=>typeof id==="string" && uuidRe.test(id)) || !off.every(id=>typeof id==="string" && uuidRe.test(id)))
+        throw Error("Pista inválida en mezcla rápida.");
+      if(o.key!==undefined && (typeof o.key!=="string" || !/^[1-9]$/.test(o.key)))
+        throw Error("Tecla inválida en mezcla rápida.");
+      if(o.color!==undefined && (typeof o.color!=="string" || !hexRe.test(o.color)))
+        throw Error("Color inválido en mezcla rápida.");
+      return {label:o.label.trim(),...(o.key?{key:o.key}:{}),...(o.color?{color:o.color}:{}),on:[...on],off:[...off]};
+    });
+    return {label:g.label.trim(),options};
+  });
 }
 async function replaceProject(open,source=null) {
   if(busy||saving||gesture)return notify("Termina la operación actual antes de cambiar de proyecto.");
@@ -139,11 +188,14 @@ async function replaceProject(open,source=null) {
     assets.clear();
     next.loaded.forEach((value,id)=>assets.set(id,value));
     folder=dir?.legacy?null:dir;lastManifest=next.raw??null;
+    await resetDiskSync(lastManifest);
     loop=next.range||null;cycle=!!next.enabled;
     dirty=false;past.length=future.length=0;
     selectedIds=[];selected=null;activeTrack=null;span=0;$("level").value=0;
     main.scrollLeft=main.scrollTop=0;
     render();
+    window.workspaceNotes?.load(next.notes||"");
+    window.workspaceMixes?.load(next.mixes||[]);
     window.projectShelf?.changed(dir);
     if(dir?.legacy) markDirty();
     notify(dir?.legacy?"Copia abierta · Guarda para crear un proyecto nuevo":dir?"Proyecto abierto":"Nuevo proyecto");
@@ -217,4 +269,93 @@ document.addEventListener("keydown",e=>{
     if(!e.repeat)saveProject(e.shiftKey);
   }
 });
+let diskRevision=null, seenDiskRevision=null, dismissedDiskRevision=null, diskChecking=false;
+async function hashManifest(raw) {
+  if(typeof raw!=="string")return null;
+  if(crypto?.subtle) {
+    const bytes=new TextEncoder().encode(raw);
+    return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),
+      v=>v.toString(16).padStart(2,"0")).join("");
+  }
+  return raw;
+}
+function updateDiskBanner() {
+  const bar=$("diskSync");
+  if(!bar)return;
+  const changed=!!(seenDiskRevision && diskRevision && seenDiskRevision!==diskRevision);
+  const show=changed && seenDiskRevision!==dismissedDiskRevision;
+  bar.hidden=!show;
+  if(show && $("diskSyncText")) {
+    $("diskSyncText").textContent=dirty
+      ?"El proyecto cambió en disco · tienes cambios sin guardar"
+      :"El proyecto cambió en disco";
+  }
+}
+async function resetDiskSync(raw=lastManifest) {
+  diskRevision=await hashManifest(raw);
+  seenDiskRevision=diskRevision;
+  dismissedDiskRevision=null;
+  updateDiskBanner();
+}
+async function checkDiskSync() {
+  if(diskChecking || !folder || folder.legacy || busy || saving || gesture ||
+      (typeof recording!=="undefined" && recording))return false;
+  if(!diskRevision && lastManifest) diskRevision=await hashManifest(lastManifest);
+  if(!diskRevision)return false;
+  diskChecking=true;
+  try {
+    let current=null;
+    if(folder.server && window.projectShelf?.status) {
+      const info=await window.projectShelf.status(folder.id);
+      current=info?.revision||null;
+    } else if(!folder.server && typeof folder.getFileHandle==="function") {
+      const file=await existing(folder,"project.json");
+      if(file) current=await hashManifest(await file.text());
+    }
+    if(!current)return false;
+    seenDiskRevision=current;
+    if(current===diskRevision) dismissedDiskRevision=null;
+    updateDiskBanner();
+    return current!==diskRevision;
+  } catch {
+    return false;
+  } finally {
+    diskChecking=false;
+  }
+}
+async function reloadFromDisk() {
+  if(!folder || folder.legacy || busy || saving || gesture ||
+      (typeof recording!=="undefined" && recording))return false;
+  const target=folder;
+  const pos=now(), scrollX=main.scrollLeft, scrollY=main.scrollTop;
+  const zoomLevel=Number($("level").value), prevSpan=span;
+  const prevTrack=activeTrack, prevSelected=[...selectedIds];
+  const ok=await replaceProject(true,target);
+  if(!ok)return false;
+  if(duration) {
+    span=Math.max(prevSpan||0,duration,loop?.end||0);
+    $("level").value=String(zoomLevel);
+    layout();
+    main.scrollLeft=scrollX;
+    main.scrollTop=scrollY;
+    seek(Math.min(pos,duration));
+    const validIds=prevSelected.filter(id=>project.tracks.some(t=>t.clips.some(c=>c.id===id)));
+    const validTrack=project.tracks.some(t=>t.id===prevTrack)?prevTrack:null;
+    if(validIds.length)selectMany(validIds,validTrack);
+    else if(validTrack)select(null,validTrack);
+  }
+  notify("Proyecto recargado desde disco");
+  return true;
+}
+window.workspaceDiskSync={
+  check:checkDiskSync,
+  reset:resetDiskSync,
+  reload:reloadFromDisk,
+  isChanged:()=>!!(seenDiskRevision && diskRevision && seenDiskRevision!==diskRevision)
+};
+if($("diskReload"))$("diskReload").onclick=()=>reloadFromDisk();
+if($("diskDismiss"))$("diskDismiss").onclick=()=>{dismissedDiskRevision=seenDiskRevision;updateDiskBanner();};
+window.addEventListener("focus",()=>{checkDiskSync();});
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)checkDiskSync();});
+setInterval(()=>{if(!document.hidden)checkDiskSync();},2500);
 fileStatus();

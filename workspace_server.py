@@ -17,6 +17,8 @@ HERE = Path(__file__).resolve().parent
 STATIC = {"workspace.html", "workspace.css", "workspace.js", "workspace-files.js",
           "workspace-projects.js", "studio-core.js", "studio-capture.js", "capture-worklet.js"}
 AUDIO = {".wav", ".mp3", ".m4a", ".flac", ".ogg", ".aac", ".aiff", ".aif", ".opus", ".webm", ".audio", ".mp4"}
+SCRIPTS_MAX_FILES = 200
+SCRIPTS_MAX_BYTES = 25_000_000
 LOCK = threading.Lock()
 
 
@@ -59,6 +61,44 @@ def source(directory, rel):
     if path.suffix.lower() not in AUDIO:
         raise ValueError("Formato no permitido")
     return path
+
+
+def list_scripts(directory):
+    root = directory / "scripts"
+    if not root.is_dir() or root.is_symlink():
+        return []
+    items = []
+    for dirpath, dirs, files in os.walk(root, followlinks=False):
+        base = Path(dirpath)
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d != "__pycache__" and not (base / d).is_symlink())
+        for name in sorted(files):
+            if name.startswith(".") or name.endswith((".pyc", ".pyo")):
+                continue
+            path = base / name
+            if path.is_symlink() or not path.is_file():
+                continue
+            items.append(path.relative_to(root).as_posix())
+    return sorted(items)
+
+
+def copy_scripts(src_project, dst_project):
+    src_root = src_project / "scripts"
+    if not src_root.is_dir() or src_root.is_symlink():
+        return 0
+    rel_files = list_scripts(src_project)
+    if len(rel_files) > SCRIPTS_MAX_FILES:
+        raise ValueError("Demasiados archivos en scripts/")
+    total = sum((src_root / rel).stat().st_size for rel in rel_files)
+    if total > SCRIPTS_MAX_BYTES:
+        raise ValueError("La carpeta scripts/ supera el tamaño admitido")
+    dst_root = dst_project / "scripts"
+    dst_root.mkdir(exist_ok=True)
+    for rel in rel_files:
+        src = src_root / rel
+        dst = dst_root / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+    return len(rel_files)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -112,7 +152,7 @@ class Handler(BaseHTTPRequestHandler):
                         try:
                             path, name, count, legacy = manifest(d)
                             items.append(dict(id=d.name, name=name, count=count, legacy=legacy,
-                                              modified=path.stat().st_mtime))
+                                              scripts=len(list_scripts(d)), modified=path.stat().st_mtime))
                         except (OSError, KeyError, TypeError, ValueError, AttributeError):
                             continue
                     return self.reply(sorted(items, key=lambda i: (i["legacy"], -i["modified"])))
@@ -122,6 +162,14 @@ class Handler(BaseHTTPRequestHandler):
             directory = child(root, parts[2])
             rel = parts[3]
             if not writing:
+                if rel == "status":
+                    p = child(directory, "project.json")
+                    raw = p.read_bytes()
+                    return self.reply({
+                        "revision": hashlib.sha256(raw).hexdigest(),
+                        "modified": p.stat().st_mtime,
+                        "scripts": list_scripts(directory),
+                    })
                 if rel in ("project.json","timeline.json"):
                     return self.serve_file(child(directory, rel))
                 return self.serve_file(source(directory, rel))
@@ -157,6 +205,12 @@ class Handler(BaseHTTPRequestHandler):
                         f.write(body)
                     os.replace(f.name, path)
                     if token:
+                        copy_from = self.headers.get("X-Copy-Scripts-From")
+                        if copy_from:
+                            src_dir = child(root, unquote(copy_from))
+                            if src_dir.is_dir():
+                                copy_scripts(src_dir, directory)
+                        (directory / "scripts").mkdir(exist_ok=True)
                         if target.exists():
                             return self.reply("La carpeta ya existe.",409)
                         directory.rename(target)
