@@ -24,7 +24,7 @@ Low cut runs from `0` (off) to `250` Hz. Presence is a 3 kHz bell from `−12` t
 `+12` dB. Level ranges from `−24` to `+12` dB.
 
 A `true` result means the audition dialog is ready. Leave the A/B choice to the
-user (**A · Actual** vs **B · Propuesta**). The buttons play the isolated clip,
+user (**A · Current** vs **B · Proposal**). The buttons play the isolated clip,
 including its track level and pan, with mute and solo ignored. Applying stores
 the settings on the clip and creates one undo step. Discarding leaves project
 data untouched. Re-read the selection after acceptance to verify the stored
@@ -54,7 +54,7 @@ proj.save()
 atomically without modifying existing files in `assets/`. The local server
 exposes `GET /api/projects/<id>/status` (`{revision, modified, scripts}`), so an
 open workspace tab detects the new revision and presents a non-blocking
-**Recargar** banner that keeps playhead and zoom intact. **Save As** copies
+**Reload** banner that keeps playhead and zoom intact. **Save As** copies
 non-hidden files in `scripts/` (skipping `__pycache__`, `.pyc`, and symlinks)
 to the new project folder.
 
@@ -64,7 +64,7 @@ Two optional top-level fields in `project.json` integrate directly with the
 Audio Workspace UI and can be authored by humans or scripts:
 
 - **`notes`** (string, up to 200,000 chars): Markdown lyrics and session notes
-  shown in the collapsible right-hand **Notas y letra** panel. Timestamps like
+  shown in the collapsible right-hand **Notes & Lyrics** panel. Timestamps like
   `1:24.5` render as clickable seek buttons; ranges like `1:20.0 – 1:36.0` set
   the cycle loop and seek to the start.
 - **`mixes`** (array of up to 8 groups): renders one-click A/B mix switcher

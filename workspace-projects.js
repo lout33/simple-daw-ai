@@ -9,12 +9,12 @@
   const path=(id,file)=>api+"/"+encodeURIComponent(id)+"/"+file.split("/").map(encodeURIComponent).join("/");
   async function request(url,options){
     const result=await fetch(url,options);
-    if(!result.ok)throw Error(await result.json().catch(()=>"El servidor local no responde."));
+    if(!result.ok)throw Error(await result.json().catch(()=>"Local server is not responding."));
     return result;
   }
   async function refresh(){
     items=await (await request(api)).json();
-    if(!Array.isArray(items))throw Error("Catálogo no disponible");
+    if(!Array.isArray(items))throw Error("Project catalog unavailable");
     drawList();
   }
   function directory(item){
@@ -33,9 +33,9 @@
       row.querySelector("strong").textContent=item.name;
       const date=new Date(item.modified*1000).toLocaleDateString(undefined,{day:"numeric",month:"short",year:"numeric"});
       const scriptsMeta=item.scripts?" · "+item.scripts+(item.scripts===1?" script":" scripts"):"";
-      row.querySelector("small").textContent=item.count+(item.count===1?" pista":" pistas")+scriptsMeta+" · "+date+" · "+item.id;
+      row.querySelector("small").textContent=item.count+(item.count===1?" track":" tracks")+scriptsMeta+" · "+date+" · "+item.id;
       const current=item.id===folder?.id;
-      row.querySelector("em").textContent=current?"Abierto":item.legacy?"Abrir copia":"Abrir";
+      row.querySelector("em").textContent=current?"Current":item.legacy?"Open copy":"Open";
       for(const [i,height] of [9,18,26,13,21].entries()){
         const bar=document.createElement("i");
         bar.style.height=height+"px";bar.style.background=colors[(i+item.count)%colors.length];
@@ -44,12 +44,12 @@
       row.onclick=()=>current?dialog.close():openItem(item);
       list.append(row);
     }
-    $("libMessage").textContent=list.childElementCount?"":q?"Sin coincidencias":"Crea tu primer proyecto o abre una carpeta.";
+    $("libMessage").textContent=list.childElementCount?"":q?"No matches":"Create your first project or open a folder.";
   }
   async function openItem(item){
     if(busy||saving)return;
     dialog.showModal();
-    $("libMessage").textContent="Abriendo "+item.name+"…";
+    $("libMessage").textContent="Opening "+item.name+"…";
     list.inert=true;
     try{
       if(await replaceProject(true,directory(item)))dialog.close();
@@ -58,7 +58,7 @@
     finally{list.inert=false;}
   }
   async function show(){
-    if(busy||saving||gesture)return notify("Espera a que termine la operación actual.");
+    if(busy||saving||gesture)return notify("Wait for the current operation to finish.");
     filter.value="";
     dialog.showModal();
     filter.focus();
@@ -68,7 +68,7 @@
     const old=JSON.parse(await (await dir.file("timeline.json")).text());
     const data=C.blank(),loaded=new Map(),ids=new Map();
     data.name=dir.name;
-    if(!Number.isInteger(old.n_tracks)||old.n_tracks<1||old.n_tracks>32)throw Error("Pistas incompatibles");
+    if(!Number.isInteger(old.n_tracks)||old.n_tracks<1||old.n_tracks>32)throw Error("Incompatible track count");
     data.tracks=Array.from({length:old.n_tracks},(_,i)=>newTrack(i));
     await ensureAudio();
     for(const c of old.clips){
@@ -89,10 +89,10 @@
     clearTimeout(saveTimer);
     const fresh=as||!folder?.server;
     const prevId=as&&folder?.server?folder.id:null;
-    const name=fresh?prompt("Nombre del proyecto",project.name==="Sin título"?"":project.name+(as?" copia":""))?.trim():project.name;
+    const name=fresh?prompt("Project name",(project.name==="Untitled"||project.name==="Sin título")?"":project.name+(as?" copy":""))?.trim():project.name;
     if(!name)return;
     const id=fresh?name.replace(/[/\\:\x00-\x1f]/g,"-").replace(/^\.+/,"").trim():folder.id;
-    if(!id||name.length>200)return notify("Elige un nombre más corto y sin puntos al inicio.");
+    if(!id||name.length>200)return notify("Choose a shorter name that does not start with a dot.");
     const version=revision, data=C.validate({...project,name}), range=loop,enabled=cycle;
     saving=true;fileStatus();
     try{
@@ -120,7 +120,7 @@
       await window.workspaceDiskSync?.reset(raw);
       if(version===revision){project.name=name;dirty=false;}else markDirty();
       history.replaceState(null,"","/?project="+encodeURIComponent(id));
-      if(!auto)notify("Guardado en projects/"+id);
+      if(!auto)notify("Saved to projects/"+id);
     }catch(error){report(error);}
     finally{saving=false;fileStatus();}
   }

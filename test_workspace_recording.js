@@ -70,7 +70,7 @@ const cancelled=toggleRecord();
 await toggleRecord(true);await cancelled;
 ok(!busy&&!recording&&project.tracks.length===2,"cancel keeps previous takes");
 navigator.mediaDevices.getUserMedia=async()=>{throw new DOMException("Denied","NotAllowedError")};
-await toggleRecord();ok(!busy&&!recording&&project.tracks.length===2&&$("notice").textContent.includes('Permite'),"denied");
+await toggleRecord();ok(!busy&&!recording&&project.tracks.length===2&&$("notice").textContent.includes('Allow'),"denied");
 let release;
 navigator.mediaDevices.getUserMedia=()=>new Promise(resolve=>release=resolve);
 const waiting=toggleRecord();

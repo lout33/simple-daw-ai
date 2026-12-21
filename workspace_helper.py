@@ -611,7 +611,7 @@ class WorkspaceProject:
         processed_audio: Path | str,
         *,
         track: str | int | dict[str, Any] | None = None,
-        label: str = "Procesado",
+        label: str = "Processed",
         original_label: str = "Original",
         activate: bool = True,
         extend: bool = False,
@@ -619,7 +619,7 @@ class WorkspaceProject:
     ) -> dict[str, Any]:
         """Attach processed audio as a new non-destructive take on an existing clip.
 
-        The original audio stays selectable in Simple DAW's take picker (Tomas),
+        The original audio stays selectable in Simple DAW's take picker (Takes),
         allowing instant sample-aligned A/B switching and swipe comping.
         """
         _, clip = self.find_clip(clip_ref, track=track)

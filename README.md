@@ -6,8 +6,6 @@ The musician records takes, chooses phrases, arranges clips, and judges the resu
 
 ![Simple DAW Audio Workspace](docs/workspace-screenshot.png)
 
-*(Note: UI labels inside `workspace.html` are currently in Spanish; documentation and code comments are in English.)*
-
 ---
 
 ## Quick Start
@@ -34,7 +32,7 @@ Most DAWs pack hundreds of knobs, plug-in racks, and opaque binary formats in fr
 | --- | --- |
 | **Musician (Timeline)** | Record passes in a loop, audition and swipe takes, trim/align clips, read lyrics with clickable timestamps, and judge the sound in context. |
 | **AI / Local Scripts** | Interpret mixing requests, run offline cleanup/EQ/compression/harmonies, and attach processed audio as labeled A/B takes without touching originals. |
-| **Review** | Compare original vs. processed audio aligned at the same position (**A · Actual** / **B · Propuesta**, **Tomas**, or **Quick Mixes**), keep or undo in one step. |
+| **Review** | Compare original vs. processed audio aligned at the same position (**A · Current** / **B · Proposal**, **Takes**, or **Quick Mixes**), keep or undo in one step. |
 | **Local Project** | Plain `project.json` + `assets/` + `scripts/` folder on disk with stable UUIDs, so humans and coding agents share one source of truth. |
 
 ---
@@ -52,11 +50,11 @@ Most DAWs pack hundreds of knobs, plug-in racks, and opaque binary formats in fr
 - **Microphone recording:** On localhost, press `R` or click the red record button to capture mono WAV on the active track (excluded from backing while recording; use headphones — no speaker monitoring). `Space`/`R` stops and keeps; `Escape` cancels.
 - **1234 Pre-roll:** Toggle **1234** in the transport for a 4-second pre-roll before punch-in (rolls backing audio from up to 4 seconds earlier, or plays a 1–4 click count-in when starting in silence).
 - **Cycle & punch-over takes:** With Cycle on, `R` loops continuously on the audio clock and stores every pass in a take folder. Recording over existing audio — even with Cycle off — automatically merges overlapping sections into the same take picker without erasing surrounding tails.
-- **Swipe comping (Tomas):** Open **Tomas** on any multi-take clip to inspect aligned passes, click a pass to select it, or drag across a phrase waveform to comp fragments together (fully undoable).
+- **Swipe comping (Takes):** Open **Takes** on any multi-take clip to inspect aligned passes, click a pass to select it, or drag across a phrase waveform to comp fragments together (fully undoable).
 
 ### Notes & Lyrics Pane
-- Toggle the right-hand **Notas y letra** panel from the header to write Markdown lyrics, structure notes, and recording reminders stored directly inside `project.json`.
-- Supports live line-by-line editing, raw Markdown **Fuente** mode, adjustable font size (`A−`/`A+`), and a resizable divider.
+- Toggle the right-hand **Notes & Lyrics** panel from the header to write Markdown lyrics, structure notes, and recording reminders stored directly inside `project.json`.
+- Supports live line-by-line editing, raw Markdown **Source** mode, adjustable font size (`A−`/`A+`), and a resizable divider.
 - **Clickable timestamps:** Writing `1:24.5` creates a seek button; writing a range like `1:20.0 – 1:36.0` sets the loop cycle and jumps straight to that section.
 
 ### Quick Mixes (A/B Switcher Bar)
@@ -64,9 +62,9 @@ Most DAWs pack hundreds of knobs, plug-in racks, and opaque binary formats in fr
 - Appears as a compact toolbar above the timeline with optional `1`–`9` hotkeys. Switching presets updates track mute/solo state atomically and supports Undo.
 
 ### AI & Project-Local Python Scripts
-- **In-browser AI voice proposals:** An external agent can inspect the selected clip via `window.workspaceAgent.selection()` and propose reversible low-cut, 3 kHz presence, and level adjustments via `window.workspaceAgent.propose(...)`. The user auditions **A · Actual** vs **B · Propuesta** in sync before applying or discarding. See [docs/AGENT-API.md](docs/AGENT-API.md).
-- **Offline DSP & mixing scripts (`projects/<song>/scripts/`):** Each saved project gets a `scripts/` directory. Song-specific `.py` scripts can import [workspace_helper.py](workspace_helper.py) (`WorkspaceProject`) to inspect tracks, render offline mixes, process audio with `ffmpeg` or Python DSP, attach processed audio as labeled A/B takes under **Tomas**, and save `project.json` atomically.
-- **Live disk sync:** When a script updates `project.json` on disk, any open workspace tab detects the revision change and presents a non-blocking **Recargar** banner that reloads the project while preserving playhead and zoom.
+- **In-browser AI voice proposals:** An external agent can inspect the selected clip via `window.workspaceAgent.selection()` and propose reversible low-cut, 3 kHz presence, and level adjustments via `window.workspaceAgent.propose(...)`. The user auditions **A · Current** vs **B · Proposal** in sync before applying or discarding. See [docs/AGENT-API.md](docs/AGENT-API.md).
+- **Offline DSP & mixing scripts (`projects/<song>/scripts/`):** Each saved project gets a `scripts/` directory. Song-specific `.py` scripts can import [workspace_helper.py](workspace_helper.py) (`WorkspaceProject`) to inspect tracks, render offline mixes, process audio with `ffmpeg` or Python DSP, attach processed audio as labeled A/B takes under **Takes**, and save `project.json` atomically.
+- **Live disk sync:** When a script updates `project.json` on disk, any open workspace tab detects the revision change and presents a non-blocking **Reload** banner that reloads the project while preserving playhead and zoom.
 
 ### Project Storage & WAV Export
 - Saves create a clean folder with `project.json`, `assets/` (used audio copies), and `scripts/`. Edits autosave after a brief pause; **Save As** copies non-hidden files in `scripts/` (skipping caches and symlinks) into the new folder.

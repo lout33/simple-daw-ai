@@ -24,10 +24,10 @@ LOCK = threading.Lock()
 
 def child(parent, name):
     if not name or name.startswith(".") or any(c in name for c in "/\\\0"):
-        raise ValueError("Nombre de archivo inválido")
+        raise ValueError("Invalid filename")
     path = parent / name
     if path.is_symlink():
-        raise ValueError("Enlace no permitido")
+        raise ValueError("Symlinks are not allowed")
     return path
 
 
@@ -36,18 +36,18 @@ def manifest(directory):
     if path.is_file():
         doc = json.loads(path.read_bytes())
         if doc.get("format") != "simple-daw-workspace" or doc.get("version") != 1:
-            raise ValueError("Formato desconocido")
+            raise ValueError("Unknown project format")
         data = doc["project"]
         if any(t["kind"] != "audio" for t in data["tracks"]):
-            raise ValueError("Proyecto no compatible")
+            raise ValueError("Unsupported project tracks")
         return path, data["name"], len(data["tracks"]), False
     path = child(directory, "timeline.json")
     data = json.loads(path.read_bytes())
     if not data.get("clips") or not all(set(c) <= {"stem","start","track","gain_db"} and
                                         not c.get("gain_db") for c in data["clips"]):
-        raise ValueError("Sin clips compatibles")
+        raise ValueError("No compatible clips")
     if data.get("track_gains") or data.get("muted_tracks"):
-        raise ValueError("Mezcla antigua no compatible")
+        raise ValueError("Unsupported legacy mix")
     return path, directory.name.replace("-", " ").capitalize(), data["n_tracks"], True
 
 
@@ -56,10 +56,10 @@ def source(directory, rel):
     if len(parts) == 2 and parts[0] in ("assets", "imported"):
         directory = child(directory, parts[0])
     elif len(parts) != 1:
-        raise ValueError("Ruta no permitida")
+        raise ValueError("Path not allowed")
     path = child(directory, parts[-1])
     if path.suffix.lower() not in AUDIO:
-        raise ValueError("Formato no permitido")
+        raise ValueError("Unsupported audio format")
     return path
 
 
@@ -87,10 +87,10 @@ def copy_scripts(src_project, dst_project):
         return 0
     rel_files = list_scripts(src_project)
     if len(rel_files) > SCRIPTS_MAX_FILES:
-        raise ValueError("Demasiados archivos en scripts/")
+        raise ValueError("Too many files in scripts/")
     total = sum((src_root / rel).stat().st_size for rel in rel_files)
     if total > SCRIPTS_MAX_BYTES:
-        raise ValueError("La carpeta scripts/ supera el tamaño admitido")
+        raise ValueError("The scripts/ folder exceeds the allowed size")
     dst_root = dst_project / "scripts"
     dst_root.mkdir(exist_ok=True)
     for rel in rel_files:
@@ -175,15 +175,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self.serve_file(source(directory, rel))
             size = int(self.headers.get("Content-Length", "-1"))
             if not 0 < size <= (4_000_000 if rel == "project.json" else 512_000_000):
-                return self.reply("Tamaño de archivo no admitido", 413)
+                return self.reply("Unsupported file size", 413)
             body = self.rfile.read(size)
             if len(body) != size:
-                return self.reply("Carga incompleta", 400)
+                return self.reply("Incomplete upload", 400)
             with LOCK:
                 token = self.headers.get("X-Staging")
                 if token:
                     if not re.fullmatch(r"[a-f0-9-]{36}",token) or directory.exists():
-                        return self.reply("Esa carpeta ya existe. Elige otro nombre.",409)
+                        return self.reply("That folder already exists. Choose another name.",409)
                     target = directory
                     directory = child(root, "pending-" + token)
                     directory.mkdir(exist_ok=True)
@@ -191,15 +191,15 @@ class Handler(BaseHTTPRequestHandler):
                 if rel == "project.json":
                     doc = json.loads(body)
                     if doc.get("format") != "simple-daw-workspace" or doc.get("version") != 1:
-                        raise ValueError("Formato incorrecto")
+                        raise ValueError("Invalid format")
                     digest = hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else "new"
                     if self.headers.get("X-Revision") != digest:
-                        return self.reply("El proyecto cambió en otra ventana. Usa Guardar como.", 409)
+                        return self.reply("Project changed in another window. Use Save As.", 409)
                     if digest == "new" and directory.exists() and not token:
-                        return self.reply("Esa carpeta ya existe. Elige otro nombre.", 409)
+                        return self.reply("That folder already exists. Choose another name.", 409)
                     for item in doc["assets"]:
                         if source(directory, item["path"]).stat().st_size != item["size"]:
-                            raise ValueError("Audio incompleto")
+                            raise ValueError("Incomplete audio")
                     directory.mkdir(exist_ok=True)
                     with tempfile.NamedTemporaryFile(dir=directory, delete=False) as f:
                         f.write(body)
@@ -212,7 +212,7 @@ class Handler(BaseHTTPRequestHandler):
                                 copy_scripts(src_dir, directory)
                         (directory / "scripts").mkdir(exist_ok=True)
                         if target.exists():
-                            return self.reply("La carpeta ya existe.",409)
+                            return self.reply("Folder already exists.",409)
                         directory.rename(target)
                     return self.reply(True)
                 if (not token and not path.is_file()) or not re.fullmatch(r"assets/[a-f0-9-]{36}\.[A-Za-z0-9]{1,8}", rel):
@@ -223,11 +223,11 @@ class Handler(BaseHTTPRequestHandler):
                     f.write(body)
                 return self.reply(True)
         except FileNotFoundError:
-            return self.reply("No se encontró el archivo del proyecto.", 404)
+            return self.reply("Project file not found.", 404)
         except (BrokenPipeError, ConnectionResetError):
             return
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
-            return self.reply("No se pudo leer o guardar el archivo del proyecto.", 400)
+            return self.reply("Could not read or save the project file.", 400)
 
 
 if __name__ == "__main__":
