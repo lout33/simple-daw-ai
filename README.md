@@ -1,10 +1,15 @@
 # Simple DAW
 
-**A local-first, AI-first multitrack audio workspace** — plain files on disk, zero cloud, zero dependencies, zero plug-in walls.
+[![License: MIT](https://img.shields.io/badge/License-MIT-a78bfa.svg)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-38bdf8.svg)](workspace_server.py)
+[![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero-4ade80.svg)](#quick-start)
+[![Web Audio API](https://img.shields.io/badge/Engine-Web%20Audio%20API-f472b6.svg)](#features)
 
-The musician records takes, chooses phrases, arranges clips, and judges the result by ear. AI agents and project-local Python scripts handle technical cleanup, EQ, mixing, and DSP behind the scenes — always non-destructively, with aligned A/B listening and one-step undo.
+**A local-first, AI-first multitrack browser DAW (Digital Audio Workstation)** — zero cloud, zero dependencies, zero plug-in walls, plain files on disk.
 
-![Simple DAW Audio Workspace](docs/workspace-screenshot.png)
+Record vocal takes, swipe-comp phrases, arrange multitrack audio, jump via clickable lyric timestamps, and compare mixes live in the browser — while AI coding agents and project-local Python/FFmpeg scripts handle cleanup, EQ, compression, and DSP non-destructively behind the scenes with aligned A/B listening and one-step undo.
+
+![Simple DAW Audio Workspace — Multitrack Timeline, Take Comping, Quick Mixes, and Notes & Lyrics](docs/workspace-screenshot.png)
 
 ---
 
@@ -34,6 +39,19 @@ Most DAWs pack hundreds of knobs, plug-in racks, and opaque binary formats in fr
 | **AI / Local Scripts** | Interpret mixing requests, run offline cleanup/EQ/compression/harmonies, and attach processed audio as labeled A/B takes without touching originals. |
 | **Review** | Compare original vs. processed audio aligned at the same position (**A · Current** / **B · Proposal**, **Takes**, or **Quick Mixes**), keep or undo in one step. |
 | **Local Project** | Plain `project.json` + `assets/` + `scripts/` folder on disk with stable UUIDs, so humans and coding agents share one source of truth. |
+
+---
+
+## Works with AI Coding Agents
+
+Because every project is a plain folder (`project.json`, immutable `assets/`, and `scripts/`) with stable UUIDs, any local coding agent (Claude Code, Codex, Antigravity, Cursor, etc.) can act as your mixing engineer without touching your original recordings:
+
+1. Record or drop your tracks in Simple DAW (`http://127.0.0.1:8096/`) and save to `projects/my-song/`.
+2. Ask your AI agent to clean up room noise, de-ess, match vocal levels, or build an A/B mix chain using [workspace_helper.py](workspace_helper.py) inside `projects/my-song/scripts/`.
+3. The agent attaches the processed audio as a labeled take — Simple DAW automatically shows a **Reload** banner, preserving your playhead and zoom.
+4. Audition **Take 1 (Raw)** vs **Processed** sample-aligned in context under **Takes**, or switch presets with keys `1`–`9` in **Quick Mixes**.
+
+See [docs/AGENT-API.md](docs/AGENT-API.md) for the browser `window.workspaceAgent` API, `WorkspaceProject` Python helper, and `project.json` schema.
 
 ---
 
@@ -116,6 +134,11 @@ Disposable browser test suites ([test_workspace_browser.js](test_workspace_brows
 
 - [Product direction](docs/PRODUCT.md)
 - [Agent & Python Script API](docs/AGENT-API.md)
+- [Agent guidelines](AGENTS.md)
+
+## Contributing
+
+Bug reports, browser/hardware timing feedback, and focused pull requests are welcome — open an [issue](https://github.com/lout33/simple-daw-ai/issues) to discuss larger workflow changes first. Please read [AGENTS.md](AGENTS.md) and [docs/PRODUCT.md](docs/PRODUCT.md) to keep the workspace zero-dependency, non-destructive, and uncluttered.
 
 ---
 
