@@ -23,6 +23,7 @@ midi_audio/
 *.mov
 *.webm
 *.png
+!docs/workspace-screenshot.png
 *.jpg
 *.jpeg
 *.onnx

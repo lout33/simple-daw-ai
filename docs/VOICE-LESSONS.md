@@ -1,7 +1,7 @@
 # Voice integration lessons
 
-These are selected local findings from `../music_creation`, not freshly
-verified vendor guarantees. Original source notes remain in that project:
+These are selected findings from earlier local singing-synthesis experiments,
+not freshly verified vendor guarantees:
 
 - `SYNTHV-AGENT-KNOWLEDGE.md`, updated 2026-09-08.
 - `DIFFSINGER-AGENT-KNOWLEDGE.md`, updated 2026-09-09.

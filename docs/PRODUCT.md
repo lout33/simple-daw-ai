@@ -121,8 +121,8 @@ or a new framework merely because the source experiments used them.
 
 ## Acceptance target
 
-Luis can create a short arrangement, hear it, change it, reopen it without
-losing edits, and export what he heard. Use a synthetic or original test
+The musician can create a short arrangement, hear it, change it, reopen it without
+losing edits, and export what they heard. Use a synthetic or original test
 fixture, not copied songs or private recordings.
 
 
@@ -181,7 +181,7 @@ Acceptance: create/import an idea, rename an empty track, remove one region
 without removing its track, remove a MIDI's parts together, undo/redo, duplicate
 without sharing note IDs, start fresh and undo, save/reopen, and fit a long song.
 Text editing must never trigger the arrangement's Delete shortcut. Automated
-and browser checks establish behavior; Luis's use establishes ease and taste.
+and browser checks establish behavior; real musical use establishes ease and taste.
 
 Next candidates: split at playhead, move notes directly, track reordering,
 and instrument choice. A browser-local recent-session list is now implemented;
@@ -236,7 +236,7 @@ timeline to make room for editing, while keeping transport available.
 Existing limits still apply: no microphone latency correction, one melody
 line, no lyrics or pitch bends, and imperfect transcription on noisy or mixed
 audio. Behavioral tests and rendered inspection verify the interaction;
-listening to Luis's own takes remains the test of musical usefulness.
+listening to real vocal takes remains the test of musical usefulness.
 
 ## Shared local saves (2026-09-09)
 

@@ -14,8 +14,8 @@ plug-in panel or mixer by default. A visible control should help the user
 perform, arrange or evaluate audio. Preserve original media and timing unless
 a timing change is requested. Keep processing details in project data.
 
-This repository owns the software. It is separate from the AI Content Studio
-and from song-production workspaces.
+This repository owns the software. Keep song projects and production assets
+outside source history.
 
 ## Original studio baseline
 
@@ -40,7 +40,7 @@ The audio workspace uses `workspace_server.py` and project folders.
 - The local Agent API mirrors structure and queues supported commands for
   the open browser to apply. It is not a complete headless DAW or audio backup.
 - Current limits: 32 tracks, 10 minutes, 80 MB of audio (about 38 minutes of decoded stereo in use), 4/4; simple synth
-  voices; no MIDI file export, audio time-stretching, per-region loops, or
+  voices; selected-region MIDI export only (no whole-session/drum MIDI export), no audio time-stretching, per-region loops, or
   microphone latency compensation.
 - `editor.html`, `midi_editor.html`, and `timeline.py` are legacy tools.
   Their separate project formats and 48 kHz CLI renderer are not the unified
@@ -71,10 +71,6 @@ and human correction, or call a queued command successfully applied.
 
 ## Scope and ownership
 
-- Reuse selected, tested mechanisms from `../music-edit`; carry forward
-  relevant findings from `../music_creation` with their limits.
-- Do not change the source projects as part of work here. They are references,
-  not runtime dependencies.
 - Keep songs, recordings, generated media, voice models, personal references,
   and experimental projects out of source history.
 - No hosted services, paid generation, voice-bank installation, or publishing
