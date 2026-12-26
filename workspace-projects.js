@@ -2,7 +2,7 @@
 // Optional loopback catalog. Direct-file and static-server sessions keep the
 // original browser folder picker and use the same on-disk project format.
 (async function setupProjects(){
-  if(!/^https?:$/.test(location.protocol))return;
+  if(!/^https?:$/.test(location.protocol) || !/^(127\.0\.0\.1|localhost)$/.test(location.hostname))return;
   const dialog=$("library"), list=$("catalog"), filter=$("filterProjects");
   let items=[];
   const api="/api/projects";

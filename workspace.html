@@ -9,11 +9,13 @@
 <script defer src="workspace.js"></script>
 <script defer src="workspace-files.js"></script>
 <script defer src="workspace-projects.js"></script>
+<script defer src="workspace-demo.js"></script>
 <header>
   <div class="brand"><button hidden id="browse" title="Projects (⌘O)" aria-label="Projects"><svg viewBox="0 0 24 24"><path d="M2 7V5h8l3 3h9v12H2zM2 10h20"/></svg></button><svg viewBox="0 0 32 32"><path d="M3 14v4m6-10v16M15 3v26m6-19v12m6-9v6"/></svg><button id="projectMenu" popovertarget="menu" title="File"><span id="projectName">Untitled</span>⌄</button></div>
   <div popover id="menu">
     <button hidden id="browseMenu">My projects…</button>
     <button id="newProject">New project</button>
+    <button id="loadDemo">Load demo session</button>
     <button id="openProject">Open project folder…</button>
     <button id="rename">Rename…</button>
     <button id="saveAs">Save As…</button>

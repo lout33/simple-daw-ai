@@ -1,11 +1,14 @@
 # Simple DAW
 
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-Try%20in%20Browser-7c3aed?style=flat)](https://lout33.github.io/simple-daw-ai/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-a78bfa.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-38bdf8.svg)](workspace_server.py)
 [![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero-4ade80.svg)](#quick-start)
 [![Web Audio API](https://img.shields.io/badge/Engine-Web%20Audio%20API-f472b6.svg)](#features)
 
 **A local-first, AI-first multitrack browser DAW (Digital Audio Workstation)** — zero cloud, zero dependencies, zero plug-in walls, plain files on disk.
+
+**[▶ Try the Live Interactive Demo](https://lout33.github.io/simple-daw-ai/)** *(opens directly in your browser with a synthesized 4-track session — press Space to play, 1–4 for Quick Mixes, or Takes for A/B comping)*
 
 Record vocal takes, swipe-comp phrases, arrange multitrack audio, jump via clickable lyric timestamps, and compare mixes live in the browser — while AI coding agents and project-local Python/FFmpeg scripts handle cleanup, EQ, compression, and DSP non-destructively behind the scenes with aligned A/B listening and one-step undo.
 
@@ -116,6 +119,7 @@ See [docs/AGENT-API.md](docs/AGENT-API.md) for the browser `window.workspaceAgen
 | [workspace.js](workspace.js) | Timeline, playback engine, recording/pre-roll, take comping, AI voice review, Notes & Lyrics, and Quick Mixes |
 | [workspace-files.js](workspace-files.js) | Project persistence, File System Access API, disk-sync watcher, and 44.1 kHz WAV export |
 | [workspace-projects.js](workspace-projects.js) | Local project catalog modal and loopback save/load bridge |
+| [workspace-demo.js](workspace-demo.js) | Procedural Web Audio multitrack demo session for instant browser previews |
 | [workspace_helper.py](workspace_helper.py) | Reusable Python `WorkspaceProject` helper for project-local mixing/DSP scripts |
 | [studio-core.js](studio-core.js) | Deterministic project validation, clip editing ops, and PCM16 WAV encoder |
 | [studio-capture.js](studio-capture.js) / [capture-worklet.js](capture-worklet.js) | Shared-clock `AudioWorklet` microphone capture |

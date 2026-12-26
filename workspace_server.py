@@ -15,7 +15,7 @@ from urllib.parse import unquote, urlsplit
 
 HERE = Path(__file__).resolve().parent
 STATIC = {"workspace.html", "workspace.css", "workspace.js", "workspace-files.js",
-          "workspace-projects.js", "studio-core.js", "studio-capture.js", "capture-worklet.js"}
+          "workspace-projects.js", "workspace-demo.js", "studio-core.js", "studio-capture.js", "capture-worklet.js"}
 AUDIO = {".wav", ".mp3", ".m4a", ".flac", ".ogg", ".aac", ".aiff", ".aif", ".opus", ".webm", ".audio", ".mp4"}
 SCRIPTS_MAX_FILES = 200
 SCRIPTS_MAX_BYTES = 25_000_000
