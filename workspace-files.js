@@ -8,6 +8,7 @@ function fileStatus() {
   $("info").textContent=stamp(duration)+" · "+(saving?"Saving…":dirty?"Unsaved changes":folder?"Saved in "+folder.name:"Local project");
   $("export").disabled=$("exportMix").disabled=!duration;
   $("exportRange").disabled=!loop;
+  if($("exportMidiAll"))$("exportMidiAll").disabled=!project.tracks.some(t=>(t.kind==="piano"||t.kind==="drums")&&t.clips.some(c=>c.notes.length));
 }
 function markDirty() {
   revision++;
@@ -50,7 +51,7 @@ function* clipSources(clips) {
   }
 }
 function used(tracks) {
-  return new Set(tracks.flatMap(t=>Array.from(clipSources(t.clips),c=>c.assetId)));
+  return new Set(tracks.filter(t=>t.kind==="audio").flatMap(t=>Array.from(clipSources(t.clips),c=>c.assetId)).filter(Boolean));
 }
 async function saveFolder(dir,expected,data,range,enabled) {
   const previous=await existing(dir,"project.json");
@@ -123,18 +124,19 @@ async function readFolder(dir) {
   if(doc.format!=="simple-daw-workspace" || doc.version!==1 || !Array.isArray(doc.assets))
     throw Error("Incompatible project format.");
   const data=C.validate(doc.project);
-  if(data.tracks.some(t=>t.kind!=="audio"))throw Error("This workspace only supports audio tracks.");
-  for(const track of data.tracks) for(const item of [track,...track.clips])
-    if(!/^[0-9a-f-]{36}$/i.test(item.id))throw Error("Invalid track or clip identifier.");
+  if(data.tracks.some(t=>!["audio","piano","drums"].includes(t.kind)))throw Error("Unsupported track kind.");
+  for(const track of data.tracks) for(const item of [track,...track.clips,...track.clips.flatMap(c=>c.notes||[])])
+    if(!/^[0-9a-f-]{36}$/i.test(item.id))throw Error("Invalid track, clip, or note identifier.");
   if(doc.notes!==undefined && (typeof doc.notes!=="string" || doc.notes.length>200000))
     throw Error("Invalid project notes.");
   const mixes=validateMixes(doc.mixes);
   const r=doc.range;
   if(r && (!Number.isFinite(r.start)||!Number.isFinite(r.end)||r.start<0||r.end>600.00001||r.end-r.start<.04999))
     throw Error("Invalid cycle range.");
-  const media=dir.server?null:await dir.getDirectoryHandle("assets"), loaded=new Map();
+  const usedIds=used(data.tracks);
+  const media=(!dir.server && usedIds.size)?await dir.getDirectoryHandle("assets"):null, loaded=new Map();
   await ensureAudio();
-  for(const id of used(data.tracks)) {
+  for(const id of usedIds) {
     const a=doc.assets.find(item=>item.id===id);
     if(!a || typeof a.name!=="string" || !/^assets\/[\w.-]+$/.test(a.path))throw Error("Invalid audio reference.");
     const filename=a.path.slice(7), source=dir.server?await dir.file(a.path):await existing(media,filename);
@@ -143,9 +145,12 @@ async function readFolder(dir) {
     const buffer=await ctx.decodeAudioData(bytes);
     loaded.set(id,{id,name:a.name,filename,modified:source.lastModified,buffer,blob,peaks:peaks(buffer)});
   }
-  for(const t of data.tracks) for(const c of clipSources(t.clips)) {
-    if(c.takes)validateTakes(c,loaded.get(c.assetId).buffer.duration);
-    if(c.trimEnd>loaded.get(c.assetId).buffer.duration+.005)throw Error("Audio file shorter than clip "+c.name);
+  for(const t of data.tracks) {
+    if(t.kind!=="audio")continue;
+    for(const c of clipSources(t.clips)) {
+      if(c.takes)validateTakes(c,loaded.get(c.assetId).buffer.duration);
+      if(c.trimEnd>loaded.get(c.assetId).buffer.duration+.005)throw Error("Audio file shorter than clip "+c.name);
+    }
   }
   return {data,loaded,raw,range:r,enabled:!!(r&&doc.cycle),notes:doc.notes||"",mixes};
 }
@@ -215,6 +220,20 @@ async function renderAudio(data,range,rate,exclude=null) {
     gain.gain.value=t.gain*data.master;
     gain.connect(trackPan(engine,t,engine.destination));
     for(const c of t.clips) {
+      if(t.kind!=="audio") {
+        if(!c.notes.length)continue;
+        const start=sec(c.start), a=Math.max(from,start), b=Math.min(to,start+sec(c.length));
+        if(b<=a)continue;
+        const samples=C.synth(c,t.kind,data.bpm,rate,{start:a-start,end:b-start});
+        if(!samples.length)continue;
+        const buf=engine.createBuffer(1,samples.length,rate);
+        buf.copyToChannel(samples,0);
+        const source=engine.createBufferSource();
+        source.buffer=buf;
+        source.connect(gain);
+        source.start(Math.round((a-from)*rate)/rate);
+        continue;
+      }
       const start=sec(c.start), a=Math.max(from,start), b=Math.min(to,start+c.trimEnd-c.trimStart);
       if(b<=a)continue;
       const source=engine.createBufferSource();
@@ -234,6 +253,36 @@ async function mixWav(data,range) {
   if(peak>1.00001)throw Error("Mix is clipping. Lower track volumes before exporting.");
   return new Blob([C.wav(channels,rate)],{type:"audio/wav"});
 }
+function downloadBlob(blob,filename) {
+  const link=document.createElement("a");
+  link.download=filename;
+  link.href=URL.createObjectURL(blob);
+  link.click();
+  setTimeout(()=>URL.revokeObjectURL(link.href),60000);
+}
+function exportMidiClip(clipId=selected) {
+  if(busy||gesture)return;
+  try {
+    const data=C.validate(project);
+    const bytes=C.exportMidi(data,clipId);
+    const clip=data.tracks.flatMap(t=>t.clips).find(c=>c.id===clipId);
+    const safe=(clip?.name||"melody").replace(/[^\p{L}\p{N} ._-]/gu,"_").trim()||"melody";
+    const filename=safe+"-song-position.mid";
+    downloadBlob(new Blob([bytes],{type:"audio/midi"}),filename);
+    notify("Download started · "+filename);
+  }catch(error){report(error);}
+}
+function exportMidiProject() {
+  if(busy||gesture)return;
+  try {
+    const data=C.validate(project);
+    const bytes=C.exportMidiAll(data);
+    const safe=(data.name||"Untitled").replace(/[^\p{L}\p{N} ._-]/gu,"_").trim()||"Untitled";
+    const filename=safe+".mid";
+    downloadBlob(new Blob([bytes],{type:"audio/midi"}),filename);
+    notify("Download started · "+filename);
+  }catch(error){report(error);}
+}
 async function exportWav(range) {
   if(busy||gesture)return;
   busy=true;
@@ -241,12 +290,9 @@ async function exportWav(range) {
     const data=C.validate(project);
     notify("Preparing WAV…",true);
     const blob=await mixWav(data,range);
-    const link=document.createElement("a");
-    link.download=data.name.replace(/[^\p{L}\p{N} ._-]/gu,"_")+(range?" - range":"")+".wav";
-    link.href=URL.createObjectURL(blob);
-    link.click();
-    setTimeout(()=>URL.revokeObjectURL(link.href),60000);
-    notify("Download started · "+link.download);
+    const filename=data.name.replace(/[^\p{L}\p{N} ._-]/gu,"_")+(range?" - range":"")+".wav";
+    downloadBlob(blob,filename);
+    notify("Download started · "+filename);
   }catch(error){report(error);}
   finally{busy=false;}
 }
@@ -262,6 +308,8 @@ $("rename").onclick=()=>{
 $("importAudio").onclick=()=>$("add").click();
 $("export").onclick=$("exportMix").onclick=()=>exportWav(null);
 $("exportRange").onclick=()=>exportWav(loop);
+if($("exportMidiAll"))$("exportMidiAll").onclick=()=>exportMidiProject();
+if($("exportMidi"))$("exportMidi").onclick=()=>exportMidiClip(selected);
 document.addEventListener("keydown",e=>{
   if($("library")?.open)return;
   if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==="s"){

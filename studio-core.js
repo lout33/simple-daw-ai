@@ -234,17 +234,81 @@
     const tempo = Math.round(60000000 / checked.bpm);
     const bytes = [0, 0xff, 0x51, 3, tempo >>> 16, (tempo >>> 8) & 255, tempo & 255,
       0, 0xff, 0x58, 4, 4, 2, 24, 8];
-    const vlq = value => {
-      const result = [value & 127];
-      while ((value = Math.floor(value / 128))) result.unshift((value & 127) | 128);
-      return result;
-    };
     let tick = 0;
-    for (const e of events) { bytes.push(...vlq(e.tick - tick), ...e.data); tick = e.tick; }
-    bytes.push(...vlq(Math.max(tick, Math.round((clip.start + clip.length) * ppqn)) - tick), 0xff, 0x2f, 0);
+    for (const e of events) { bytes.push(...midiVlq(e.tick - tick), ...e.data); tick = e.tick; }
+    bytes.push(...midiVlq(Math.max(tick, Math.round((clip.start + clip.length) * ppqn)) - tick), 0xff, 0x2f, 0);
     const out = new Uint8Array(22 + bytes.length), view = new DataView(out.buffer);
     out.set([77, 84, 104, 100, 0, 0, 0, 6, 0, 0, 0, 1, ppqn >>> 8, ppqn & 255, 77, 84, 114, 107]);
     view.setUint32(18, bytes.length); out.set(bytes, 22);
+    return out;
+  }
+  function midiVlq(value) {
+    const result = [value & 127];
+    while ((value = Math.floor(value / 128))) result.unshift((value & 127) | 128);
+    return result;
+  }
+  function midiTrackChunk(bytes) {
+    const out = new Uint8Array(8 + bytes.length);
+    out.set([77, 84, 114, 107]);
+    new DataView(out.buffer).setUint32(4, bytes.length);
+    out.set(bytes, 8);
+    return out;
+  }
+  // Type 1 SMF exporting every non-empty piano and drums track at song position.
+  function exportMidiAll(project) {
+    const checked = validate(project);
+    const midiTracks = checked.tracks.filter(t => (t.kind === "piano" || t.kind === "drums") &&
+      t.clips.some(c => c.notes.length));
+    if (!midiTracks.length) throw new Error("No MIDI notes to export. Add notes to a piano or drums track first.");
+    const ppqn = 9600, encoder = new TextEncoder();
+    const tempo = Math.round(60000000 / checked.bpm);
+    const projName = encoder.encode((checked.name || "Untitled").slice(0, 200));
+    const conductorBytes = [
+      0, 0xff, 0x51, 3, tempo >>> 16, (tempo >>> 8) & 255, tempo & 255,
+      0, 0xff, 0x58, 4, 4, 2, 24, 8,
+      0, 0xff, 0x03, ...midiVlq(projName.length), ...projName,
+      0, 0xff, 0x2f, 0,
+    ];
+    const chunks = [midiTrackChunk(conductorBytes)];
+    const melodicChannels = [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15];
+    let melodicIndex = 0;
+    for (const t of midiTracks) {
+      const ch = t.kind === "drums" ? 9 : melodicChannels[melodicIndex++ % melodicChannels.length];
+      const notes = [], ends = new Map();
+      let maxClipEndTick = 0;
+      for (const clip of t.clips) {
+        maxClipEndTick = Math.max(maxClipEndTick, Math.round((clip.start + clip.length) * ppqn));
+        for (const n of clip.notes) {
+          notes.push({
+            ...n,
+            on: Math.round((clip.start + n.beat) * ppqn),
+            off: Math.round((clip.start + n.beat + n.duration) * ppqn),
+          });
+        }
+      }
+      notes.sort((a, b) => a.on - b.on || a.pitch - b.pitch || a.off - b.off || a.velocity - b.velocity);
+      const events = [];
+      for (const n of notes) {
+        if ((ends.get(n.pitch) ?? -1) > n.on)
+          throw new Error(`Overlapping notes of the same pitch on "${t.name}" cannot be exported reliably. Shorten or move those notes first.`);
+        ends.set(n.pitch, n.off);
+        events.push({ tick: n.on, order: 1, pitch: n.pitch, data: [0x90 | ch, n.pitch, Math.max(1, Math.round(n.velocity * 127))] });
+        events.push({ tick: n.off, order: 0, pitch: n.pitch, data: [0x80 | ch, n.pitch, 0] });
+      }
+      events.sort((a, b) => a.tick - b.tick || a.order - b.order || a.pitch - b.pitch);
+      const trackName = encoder.encode((t.name || t.kind).slice(0, 200));
+      const bytes = [0, 0xff, 0x03, ...midiVlq(trackName.length), ...trackName];
+      let tick = 0;
+      for (const e of events) { bytes.push(...midiVlq(e.tick - tick), ...e.data); tick = e.tick; }
+      bytes.push(...midiVlq(Math.max(tick, maxClipEndTick) - tick), 0xff, 0x2f, 0);
+      chunks.push(midiTrackChunk(bytes));
+    }
+    const ntrks = chunks.length;
+    const total = 14 + chunks.reduce((sum, c) => sum + c.length, 0);
+    const out = new Uint8Array(total);
+    out.set([77, 84, 104, 100, 0, 0, 0, 6, 0, 1, ntrks >>> 8, ntrks & 255, ppqn >>> 8, ppqn & 255]);
+    let offset = 14;
+    for (const chunk of chunks) { out.set(chunk, offset); offset += chunk.length; }
     return out;
   }
   // SMF types 0/1, PPQN. Retain the tempo map for accurate import timing.
@@ -730,6 +794,6 @@
   }
 
   return { uid, clamp, copy, drums, PALETTE, nextColor, blank, track, region, length, endBeat, audible, activeTracks, activeEndBeat,
-    validate, duplicate, duplicateTrack, midiSiblings, noteName, synth, wav, exportMidi, parseMidi, midiBeatToSeconds, appendMidi, appendMelody,
+    validate, duplicate, duplicateTrack, midiSiblings, noteName, synth, wav, exportMidi, exportMidiAll, parseMidi, midiBeatToSeconds, appendMidi, appendMelody,
     regionEnd, splitClips, joinPlan, joinClips, moveClips, duplicateClips, removeClips, neighbor, clipNear, COMMAND_OPS, applyCommand };
 });

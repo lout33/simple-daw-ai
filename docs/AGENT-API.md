@@ -30,11 +30,31 @@ the settings on the clip and creates one undo step. Discarding leaves project
 data untouched. Re-read the selection after acceptance to verify the stored
 settings. No audio is uploaded.
 
+## MIDI inspection & editing (`window.workspaceAgent`)
+
+`window.workspaceAgent` also supports inspecting and editing MIDI tracks and
+regions (`kind: "piano" | "drums"`) in one undoable step:
+
+- **`selection()`**: returns `kind: "audio" | "piano" | "drums"`. For MIDI
+  regions, includes `trackId`, `startBeat`, `lengthBeats`, `bpm`, and `notes`.
+- **`state()`**: returns `{ revision, name, bpm, master, duration, tracks }` as a
+  deep copy of the current arrangement.
+- **`apply({ op, args })`**: executes any `StudioCore.COMMAND_OPS` operation
+  (`setTempo`, `addTrack`, `addRegion`, `addNote`, `setPattern`, `moveClip`,
+  `resizeClip`, `setGain`, `mute`, `solo`, `removeClip`, `removeTrack`,
+  `duplicateClip`, etc.) as one undoable edit.
+- **`setNotes({ id, revision, notes, length })`**: replaces a MIDI region's
+  `notes` array (and optionally `length` in beats) after validating the current
+  `revision`, creating one undo step.
+- **`exportMidi(clipId)`**: returns a `Uint8Array` Standard MIDI File — Type 0
+  song-position `.mid` for a single piano clip, or pass `null` for a Type 1
+  `.mid` containing all MIDI tracks.
+
 ## Project-local Python scripts (`scripts/`)
 
-For heavier offline DSP, vocal cleanup, harmonies, or stem mixing, place helper
-`.py` scripts inside `projects/<song>/scripts/` and use `workspace_helper.py`
-(`WorkspaceProject`):
+For heavier offline DSP, MIDI scripting, vocal cleanup, harmonies, or stem
+mixing, place helper `.py` scripts inside `projects/<song>/scripts/` and use
+`workspace_helper.py` (`WorkspaceProject`):
 
 ```python
 import sys
@@ -49,6 +69,14 @@ run_ffmpeg_filter("/tmp/in.wav", "/tmp/out.wav", "highpass=f=85,acompressor=thre
 proj.add_processed_take(clip, "/tmp/out.wav", label="Clean Vocal", original_label="Original")
 proj.save()
 ```
+
+For MIDI tracks (`kind="piano"` or `"drums"`), `WorkspaceProject` also provides:
+- `add_track(name, kind="piano" | "drums")`
+- `add_midi_clip(track, start_beat=0.0, length_beats=..., notes=...)`
+- `add_notes(clip, notes, track=..., replace=False)` (accepts integer MIDI pitches or note names like `"C4"`, `"F#3"`)
+- `set_drum_pattern(clip, {"kick": [0, 2], "snare": [1, 3]}, track=...)`
+- `import_midi(path, start_beat=0.0)` and `export_midi(dst_path, clip_ref=None, track=None)`
+- `mix_project()` automatically synthesizes active piano and drum tracks alongside audio.
 
 `WorkspaceProject.save()` validates the manifest and replaces `project.json`
 atomically without modifying existing files in `assets/`. The local server

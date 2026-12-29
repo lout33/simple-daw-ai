@@ -15,6 +15,7 @@ import math
 import os
 import re
 import shutil
+import struct
 import subprocess
 import tempfile
 import uuid
@@ -27,6 +28,10 @@ AUDIO_EXTS = {
     ".wav", ".mp3", ".m4a", ".flac", ".ogg", ".aac",
     ".aiff", ".aif", ".opus", ".webm", ".audio", ".mp4",
 }
+TRACK_KINDS = ("audio", "piano", "drums")
+DRUM_NAMES = {"kick": 36, "snare": 38, "hat": 42, "closed hat": 42, "clap": 39}
+_NOTE_OFFSETS = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
+_NOTE_RE = re.compile(r"^([A-Ga-g])\s*([#♯b♭]?)\s*(-?\d)$")
 PALETTE = [
     "#f97316", "#38bdf8", "#a78bfa", "#f472b6",
     "#facc15", "#4ade80", "#f87171", "#2dd4bf",
@@ -35,6 +40,7 @@ UUID_RE = re.compile(r"^[0-9a-f-]{36}$", re.IGNORECASE)
 COLOR_RE = re.compile(r"^#[0-9a-f]{6}$", re.IGNORECASE)
 MAX_TRACKS = 32
 MAX_CLIPS_PER_TRACK = 128
+MAX_NOTES_PER_CLIP = 4096
 MAX_DURATION_SEC = 600.0
 
 
@@ -252,6 +258,383 @@ def _pan_gains(pan: float) -> tuple[float, float]:
     return (gl, gr)
 
 
+def parse_pitch(pitch: int | str) -> int:
+    """Parse a MIDI pitch from 0..127 int, note name (e.g. 'C4', 'F#3'), or drum name."""
+    if isinstance(pitch, bool):
+        raise ValueError("Pitch cannot be boolean")
+    if isinstance(pitch, int):
+        if 0 <= pitch <= 127:
+            return pitch
+        raise ValueError(f"MIDI pitch out of range 0..127: {pitch}")
+    if isinstance(pitch, float) and pitch.is_integer():
+        val = int(pitch)
+        if 0 <= val <= 127:
+            return val
+        raise ValueError(f"MIDI pitch out of range 0..127: {pitch}")
+    if isinstance(pitch, str):
+        s = pitch.strip()
+        low = s.lower()
+        if low in DRUM_NAMES:
+            return DRUM_NAMES[low]
+        if s.isdigit():
+            val = int(s)
+            if 0 <= val <= 127:
+                return val
+            raise ValueError(f"MIDI pitch out of range 0..127: {pitch}")
+        m = _NOTE_RE.match(s)
+        if m:
+            letter, acc, oct_str = m.groups()
+            pc = _NOTE_OFFSETS[letter.upper()]
+            if acc in ("#", "♯"):
+                pc += 1
+            elif acc in ("b", "♭"):
+                pc -= 1
+            midi = (int(oct_str) + 1) * 12 + pc
+            if 0 <= midi <= 127:
+                return midi
+    raise ValueError(f"Invalid MIDI pitch: {pitch!r}")
+
+
+def _midi_vlq(value: int) -> bytes:
+    res = [value & 0x7F]
+    value >>= 7
+    while value:
+        res.insert(0, (value & 0x7F) | 0x80)
+        value >>= 7
+    return bytes(res)
+
+
+def _midi_track_chunk(body: bytes) -> bytes:
+    return b"MTrk" + struct.pack(">I", len(body)) + body
+
+
+def _midi_beat_to_seconds(beat: float, tempo_map: list[dict[str, float]]) -> float:
+    seconds = 0.0
+    previous = 0.0
+    bpm = 120.0
+    for entry in tempo_map:
+        if entry["beat"] > beat:
+            break
+        seconds += (entry["beat"] - previous) * 60.0 / bpm
+        previous = entry["beat"]
+        bpm = entry["bpm"]
+    return seconds + (beat - previous) * 60.0 / bpm
+
+
+def parse_midi_bytes(data: bytes) -> dict[str, Any]:
+    """Parse SMF Type 0/1 MIDI bytes into grouped piano/drums note lists matching StudioCore.parseMidi."""
+    p = 0
+    total = len(data)
+
+    def need(n: int) -> None:
+        if p + n > total:
+            raise ValueError("Truncated MIDI file")
+
+    def u8() -> int:
+        nonlocal p
+        need(1)
+        v = data[p]
+        p += 1
+        return v
+
+    def u16() -> int:
+        return (u8() << 8) | u8()
+
+    def u32() -> int:
+        return (u16() << 16) | u16()
+
+    def chunk_id() -> bytes:
+        nonlocal p
+        need(4)
+        out = data[p:p + 4]
+        p += 4
+        return out
+
+    def vlq() -> int:
+        x = 0
+        for _ in range(4):
+            b = u8()
+            x = x * 128 + (b & 0x7F)
+            if not (b & 0x80):
+                return x
+        raise ValueError("Invalid MIDI variable-length value")
+
+    if chunk_id() != b"MThd":
+        raise ValueError("Not a standard MIDI file")
+    header = u32()
+    if header < 6:
+        raise ValueError("Invalid MIDI header")
+    fmt, count, division = u16(), u16(), u16()
+    if fmt > 1 or not division or (division & 0x8000):
+        raise ValueError("Use type 0/1 MIDI with beat-based timing (PPQN)")
+    if count > 128:
+        raise ValueError("MIDI has too many tracks")
+    need(header - 6)
+    p += header - 6
+
+    groups: dict[str, dict[str, Any]] = {}
+    tempos: list[dict[str, Any]] = []
+    warnings: set[str] = set()
+
+    for t in range(count):
+        if chunk_id() != b"MTrk":
+            raise ValueError("Missing MIDI track")
+        size = u32()
+        need(size)
+        end = p + size
+        tick = 0
+        running = 0
+        active: dict[tuple[int, int], list[dict[str, Any]]] = {}
+
+        def close(key: tuple[int, int], at: int) -> None:
+            queue = active.get(key)
+            if not queue:
+                return
+            n = queue.pop(0)
+            duration = (at - n["tick"]) / division
+            if duration <= 0:
+                return
+            is_drum = n["channel"] == 9
+            gkey = f"{t}:{n['channel']}"
+            pitch = n["pitch"]
+            if is_drum:
+                if pitch in (35, 36):
+                    pitch = 36
+                elif pitch in (38, 40):
+                    pitch = 38
+                elif pitch in (42, 44, 46):
+                    pitch = 42
+                elif pitch != 39:
+                    warnings.add("Unsupported percussion notes were skipped.")
+                    return
+            if gkey not in groups:
+                groups[gkey] = {"kind": "drums" if is_drum else "piano", "notes": []}
+            groups[gkey]["notes"].append({
+                "id": str(uuid.uuid4()),
+                "pitch": pitch,
+                "beat": n["tick"] / division,
+                "duration": duration,
+                "velocity": n["velocity"] / 127.0,
+            })
+
+        while p < end:
+            tick += vlq()
+            status = u8()
+            if status < 128:
+                if not running:
+                    raise ValueError("Invalid MIDI running status")
+                p -= 1
+                status = running
+            elif status < 240:
+                running = status
+            if status == 255:
+                mtype = u8()
+                mlen = vlq()
+                need(mlen)
+                if mtype == 81 and mlen == 3:
+                    micros = (data[p] << 16) | (data[p + 1] << 8) | data[p + 2]
+                    if micros:
+                        tempos.append({"tick": tick, "bpm": 60000000.0 / micros})
+                if mtype == 88 and mlen >= 2 and (data[p] != 4 or data[p + 1] != 2):
+                    warnings.add("The studio displays a 4/4 grid.")
+                p += mlen
+            elif status in (240, 247):
+                slen = vlq()
+                need(slen)
+                p += slen
+                running = 0
+            else:
+                if status >= 240:
+                    raise ValueError("Unsupported MIDI system event")
+                cmd = status >> 4
+                channel = status & 15
+                a = u8()
+                b = 0 if cmd in (12, 13) else u8()
+                if a > 127 or b > 127:
+                    raise ValueError("Invalid MIDI event data")
+                key = (channel, a)
+                if cmd == 9 and b:
+                    active.setdefault(key, []).append({"pitch": a, "tick": tick, "velocity": b, "channel": channel})
+                elif cmd in (8, 9):
+                    close(key, tick)
+            if p > end:
+                raise ValueError("MIDI event crosses track boundary")
+        for key, queue in active.items():
+            while queue:
+                close(key, tick)
+
+    tempos.sort(key=lambda item: item["tick"])
+    tempo_map: list[dict[str, float]] = [{"beat": 0.0, "bpm": 120.0}]
+    for tempo in tempos:
+        entry = {"beat": tempo["tick"] / division, "bpm": float(tempo["bpm"])}
+        if tempo_map[-1]["beat"] == entry["beat"]:
+            tempo_map.pop()
+        tempo_map.append(entry)
+    if len(tempo_map) > 1:
+        warnings.add("MIDI tempo changes preserved in note timing.")
+    result = [g for g in groups.values() if g["notes"]]
+    if not result:
+        raise ValueError("No supported notes found in this MIDI file")
+    return {
+        "groups": result,
+        "bpm": tempo_map[0]["bpm"],
+        "tempoMap": tempo_map,
+        "warnings": sorted(warnings),
+    }
+
+
+def export_midi_bytes(doc: dict[str, Any], *, clip_id: str | None = None) -> bytes:
+    """Serialize either one piano clip (SMF Type 0) or all MIDI tracks (SMF Type 1)."""
+    p = doc["project"]
+    bpm = float(p["bpm"])
+    ppqn = 9600
+    tempo_us = int(round(60000000.0 / bpm))
+    tempo_meta = bytes([0, 0xFF, 0x51, 3, (tempo_us >> 16) & 0xFF, (tempo_us >> 8) & 0xFF, tempo_us & 0xFF])
+    timesig_meta = bytes([0, 0xFF, 0x58, 4, 4, 2, 24, 8])
+
+    def track_events(clips: list[dict[str, Any]], channel: int, track_name: str, prefix: bytes) -> bytes:
+        notes = []
+        max_end = 0
+        for clip in clips:
+            cstart = float(clip["start"])
+            clen = float(clip["length"])
+            max_end = max(max_end, int(round((cstart + clen) * ppqn)))
+            for n in clip["notes"]:
+                notes.append({
+                    "pitch": int(n["pitch"]),
+                    "on": int(round((cstart + float(n["beat"])) * ppqn)),
+                    "off": int(round((cstart + float(n["beat"]) + float(n["duration"])) * ppqn)),
+                    "velocity": float(n["velocity"]),
+                })
+        notes.sort(key=lambda n: (n["on"], n["pitch"], n["off"], n["velocity"]))
+        ends: dict[int, int] = {}
+        events: list[tuple[int, int, int, bytes]] = []
+        for n in notes:
+            pitch = n["pitch"]
+            if ends.get(pitch, -1) > n["on"]:
+                raise ValueError(
+                    f'Overlapping notes of the same pitch on "{track_name}" cannot be exported reliably. Shorten or move those notes first.'
+                )
+            ends[pitch] = n["off"]
+            vel = max(1, int(round(n["velocity"] * 127)))
+            events.append((n["on"], 1, pitch, bytes([0x90 | channel, pitch, vel])))
+            events.append((n["off"], 0, pitch, bytes([0x80 | channel, pitch, 0])))
+        events.sort(key=lambda e: (e[0], e[1], e[2]))
+        buf = bytearray(prefix)
+        tick = 0
+        for e_tick, _, _, data_bytes in events:
+            buf.extend(_midi_vlq(e_tick - tick))
+            buf.extend(data_bytes)
+            tick = e_tick
+        eot_tick = max(tick, max_end)
+        buf.extend(_midi_vlq(eot_tick - tick))
+        buf.extend(b"\xff\x2f\x00")
+        return bytes(buf)
+
+    if clip_id is not None:
+        target_t = None
+        target_c = None
+        for t in p["tracks"]:
+            for c in t["clips"]:
+                if c["id"] == clip_id:
+                    target_t, target_c = t, c
+                    break
+        if not target_t or target_t["kind"] != "piano" or not target_c:
+            raise ValueError("Select one piano region to export MIDI.")
+        if not target_c["notes"]:
+            raise ValueError("This piano region is empty. Add notes before exporting MIDI.")
+        body = track_events([target_c], 0, target_t["name"], tempo_meta + timesig_meta)
+        header = b"MThd" + struct.pack(">IHHH", 6, 0, 1, ppqn)
+        return header + _midi_track_chunk(body)
+
+    midi_tracks = [
+        t for t in p["tracks"]
+        if t.get("kind") in ("piano", "drums") and any(c.get("notes") for c in t.get("clips", []))
+    ]
+    if not midi_tracks:
+        raise ValueError("No MIDI notes to export. Add notes to a piano or drums track first.")
+    proj_name = str(p.get("name") or "Untitled")[:200].encode("utf-8")
+    conductor = tempo_meta + timesig_meta + b"\x00\xff\x03" + _midi_vlq(len(proj_name)) + proj_name + b"\x00\xff\x2f\x00"
+    chunks = [_midi_track_chunk(conductor)]
+    melodic_channels = [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15]
+    melodic_idx = 0
+    for t in midi_tracks:
+        if t["kind"] == "drums":
+            ch = 9
+        else:
+            ch = melodic_channels[melodic_idx % len(melodic_channels)]
+            melodic_idx += 1
+        tname = str(t.get("name") or t["kind"])[:200].encode("utf-8")
+        prefix = b"\x00\xff\x03" + _midi_vlq(len(tname)) + tname
+        body = track_events(t["clips"], ch, t["name"], prefix)
+        chunks.append(_midi_track_chunk(body))
+    header = b"MThd" + struct.pack(">IHHH", 6, 1, len(chunks), ppqn)
+    return header + b"".join(chunks)
+
+
+def _synth_midi_clip(
+    clip: dict[str, Any],
+    kind: str,
+    bpm: float,
+    sample_rate: int = 48000,
+    start_sec: float = 0.0,
+    end_sec: float | None = None,
+) -> array:
+    """Synthesize a piano or drums clip window into mono float32 samples matching StudioCore.synth."""
+    seconds = float(clip["length"]) * 60.0 / bpm
+    total = int(math.ceil(seconds * sample_rate))
+    first = max(0, int(round(start_sec * sample_rate)))
+    last = total if end_sec is None else min(total, int(round(end_sec * sample_rate)))
+    out = array("f", [0.0]) * max(0, last - first)
+    if last <= first:
+        return out
+    tau = 2.0 * math.pi
+    for n in clip.get("notes", []):
+        pitch = int(n["pitch"])
+        beat = float(n["beat"])
+        dur_beats = float(n["duration"])
+        vel = float(n["velocity"])
+        offset = int(round(beat * 60.0 / bpm * sample_rate))
+        duration = dur_beats * 60.0 / bpm
+        voice_len = (0.12 if pitch == 42 else 0.5) if kind == "drums" else duration + 0.12
+        count = min(int(math.ceil(voice_len * sample_rate)), total - offset)
+        begin = max(0, first - offset)
+        finish = min(count, last - offset)
+        if finish <= begin:
+            continue
+        seed = (pitch * 997 + int(round(beat * 1000)) + 17) & 0xFFFFFFFF
+        if kind == "drums":
+            for _ in range(begin):
+                seed = (seed * 1664525 + 1013904223) & 0xFFFFFFFF
+        freq = 440.0 * (2.0 ** ((pitch - 69) / 12.0))
+        for i in range(begin, finish):
+            s = i / float(sample_rate)
+            if kind == "piano":
+                attack = min(1.0, s / 0.004)
+                release = 1.0 if s <= duration else max(0.0, 1.0 - (s - duration) / 0.12)
+                value = (
+                    math.sin(tau * freq * s) * math.exp(-s * 1.7)
+                    + 0.32 * math.sin(tau * freq * 2.002 * s) * math.exp(-s * 4.0)
+                    + 0.12 * math.sin(tau * freq * 3.005 * s) * math.exp(-s * 7.0)
+                ) * attack * release * 0.27
+            else:
+                seed = (seed * 1664525 + 1013904223) & 0xFFFFFFFF
+                noise = seed / 2147483648.0 - 1.0
+                if pitch == 36:
+                    phase = tau * (48.0 * s + 105.0 * 0.028 * (1.0 - math.exp(-s / 0.028)))
+                    value = math.sin(phase) * math.exp(-s * 11.0) * 0.8
+                elif pitch == 42:
+                    value = noise * math.exp(-s * 48.0) * 0.25
+                elif pitch == 39:
+                    bursts = (0.4 + 0.6 * (math.sin(s * 650.0) ** 2)) if s < 0.035 else math.exp(-(s - 0.035) * 22.0)
+                    value = noise * bursts * 0.4
+                else:
+                    value = (noise * 0.65 + math.sin(tau * 185.0 * s) * 0.35) * math.exp(-s * 17.0) * 0.6
+                value *= min(1.0, s / 0.001) * min(1.0, (count - i) / (sample_rate * 0.005))
+            out[offset + i - first] += value * vel
+    return out
+
+
 class WorkspaceProject:
     """Safe, non-destructive interface to a Simple DAW audio workspace folder."""
 
@@ -332,6 +715,13 @@ class WorkspaceProject:
     def bpm(self) -> float:
         return float(self.project["bpm"])
 
+    @bpm.setter
+    def bpm(self, value: float) -> None:
+        v = float(value)
+        if not (40.0 <= v <= 240.0):
+            raise ValueError("bpm must be in [40, 240]")
+        self.project["bpm"] = round(v, 4)
+
     @property
     def master(self) -> float:
         return float(self.project["master"])
@@ -397,17 +787,29 @@ class WorkspaceProject:
         return self.root / entry["path"]
 
     def clip_audio_path(self, clip: dict[str, Any]) -> Path:
+        if "assetId" not in clip:
+            raise ValueError("clip_audio_path() requires an audio clip")
         return self.asset_path(clip["assetId"])
 
     def clip_timing(self, clip: dict[str, Any]) -> dict[str, float]:
         start = self.beats_to_sec(clip["start"])
-        dur = float(clip["trimEnd"]) - float(clip["trimStart"])
+        if "trimEnd" in clip:
+            dur = float(clip["trimEnd"]) - float(clip["trimStart"])
+            return {
+                "start_sec": round(start, 6),
+                "end_sec": round(start + dur, 6),
+                "duration_sec": round(dur, 6),
+                "trim_start": float(clip["trimStart"]),
+                "trim_end": float(clip["trimEnd"]),
+            }
+        length_beats = float(clip["length"])
+        dur = self.beats_to_sec(length_beats)
         return {
             "start_sec": round(start, 6),
             "end_sec": round(start + dur, 6),
             "duration_sec": round(dur, 6),
-            "trim_start": float(clip["trimStart"]),
-            "trim_end": float(clip["trimEnd"]),
+            "start_beat": float(clip["start"]),
+            "length_beats": length_beats,
         }
 
     def find_track(self, ref: str | int | dict[str, Any]) -> dict[str, Any]:
@@ -509,6 +911,8 @@ class WorkspaceProject:
         channels: int | None = None,
     ) -> Path:
         """Extract the active trimmed slice of a clip to a standalone PCM 16-bit WAV."""
+        if "assetId" not in clip:
+            raise ValueError("extract_clip_wav() only applies to audio clips")
         src = self.clip_audio_path(clip)
         dst = Path(dst_wav)
         dst.parent.mkdir(parents=True, exist_ok=True)
@@ -622,7 +1026,9 @@ class WorkspaceProject:
         The original audio stays selectable in Simple DAW's take picker (Takes),
         allowing instant sample-aligned A/B switching and swipe comping.
         """
-        _, clip = self.find_clip(clip_ref, track=track)
+        owner, clip = self.find_clip(clip_ref, track=track)
+        if owner.get("kind") != "audio":
+            raise ValueError("add_processed_take() only applies to audio clips")
         entry = self.add_asset(processed_audio, display_name=display_name)
         new_dur = audio_duration(self.root / entry["path"])
         if new_dur < 0.001:
@@ -668,12 +1074,15 @@ class WorkspaceProject:
         self,
         name: str,
         *,
+        kind: str = "audio",
         color: str | None = None,
         gain: float = 0.8,
         pan: float = 0.0,
         mute: bool = False,
         solo: bool = False,
     ) -> dict[str, Any]:
+        if kind not in TRACK_KINDS:
+            raise ValueError(f"Unsupported track kind: {kind!r}")
         if len(self.tracks) >= MAX_TRACKS:
             raise ValueError(f"Up to {MAX_TRACKS} tracks are supported")
         col = color or _next_color(self.tracks)
@@ -681,7 +1090,7 @@ class WorkspaceProject:
             raise ValueError(f"Invalid track color: {col}")
         track: dict[str, Any] = {
             "id": str(uuid.uuid4()),
-            "kind": "audio",
+            "kind": kind,
             "name": name[:200],
             "gain": round(max(0.0, min(1.5, float(gain))), 4),
             "mute": bool(mute),
@@ -693,6 +1102,200 @@ class WorkspaceProject:
             track["pan"] = round(max(-1.0, min(1.0, float(pan))), 4)
         self.tracks.append(track)
         return track
+
+    def _build_notes(self, notes: list[dict[str, Any]], clip_length: float) -> list[dict[str, Any]]:
+        built: list[dict[str, Any]] = []
+        for item in notes:
+            pitch = parse_pitch(item["pitch"])
+            beat = float(item["beat"])
+            dur = float(item.get("duration", 0.5))
+            vel = float(item.get("velocity", 0.8))
+            if not (0.0 <= beat <= clip_length - 0.001):
+                raise ValueError(f"Note beat {beat} outside region length {clip_length}")
+            if not (0.01 <= dur <= clip_length - beat + 1e-5):
+                raise ValueError(f"Note duration {dur} exceeds region boundary")
+            if not (0.01 <= vel <= 1.0):
+                raise ValueError(f"Note velocity {vel} must be in [0.01, 1.0]")
+            nid = item.get("id")
+            if nid is None:
+                nid = str(uuid.uuid4())
+            elif not isinstance(nid, str) or not UUID_RE.match(nid):
+                raise ValueError(f"Invalid note UUID: {nid}")
+            built.append({
+                "id": nid,
+                "pitch": pitch,
+                "beat": round(beat, 6),
+                "duration": round(dur, 6),
+                "velocity": round(vel, 6),
+            })
+        return built
+
+    def add_midi_clip(
+        self,
+        track_ref: str | int | dict[str, Any],
+        *,
+        start_beat: float = 0.0,
+        length_beats: float | None = None,
+        name: str | None = None,
+        notes: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        track = self.find_track(track_ref)
+        if track["kind"] not in ("piano", "drums"):
+            raise ValueError("add_midi_clip() requires a piano or drums track")
+        if len(track["clips"]) >= MAX_CLIPS_PER_TRACK:
+            raise ValueError(f"Track '{track['name']}' already has {MAX_CLIPS_PER_TRACK} clips")
+        sb = float(start_beat)
+        length = float(length_beats if length_beats is not None else (4.0 if track["kind"] == "drums" else 8.0))
+        if sb < 0.0 or sb > 4096.0:
+            raise ValueError("start_beat out of range")
+        if not (0.25 <= length <= 256.0):
+            raise ValueError("length_beats must be in [0.25, 256]")
+        if self.beats_to_sec(sb + length) > MAX_DURATION_SEC:
+            raise ValueError("MIDI clip exceeds 10-minute project limit")
+        built = self._build_notes(notes, length) if notes else []
+        if len(built) > MAX_NOTES_PER_CLIP:
+            raise ValueError(f"Clip notes exceed {MAX_NOTES_PER_CLIP}")
+        default_name = "Beat" if track["kind"] == "drums" else "Piano idea"
+        clip: dict[str, Any] = {
+            "id": str(uuid.uuid4()),
+            "name": (name or default_name)[:200],
+            "start": round(sb, 6),
+            "length": round(length, 6),
+            "notes": built,
+        }
+        track["clips"].append(clip)
+        track["clips"].sort(key=lambda c: c["start"])
+        return clip
+
+    def add_notes(
+        self,
+        clip_ref: str | int | dict[str, Any],
+        notes: list[dict[str, Any]],
+        *,
+        track: str | int | dict[str, Any] | None = None,
+        replace: bool = False,
+    ) -> list[dict[str, Any]]:
+        owner, clip = self.find_clip(clip_ref, track=track)
+        if owner["kind"] not in ("piano", "drums"):
+            raise ValueError("add_notes() only applies to piano or drums clips")
+        built = self._build_notes(notes, float(clip["length"]))
+        total = len(built) if replace else len(clip["notes"]) + len(built)
+        if total > MAX_NOTES_PER_CLIP:
+            raise ValueError(f"Clip notes exceed {MAX_NOTES_PER_CLIP}")
+        if replace:
+            clip["notes"] = built
+        else:
+            clip["notes"].extend(built)
+        return built
+
+    def set_drum_pattern(
+        self,
+        clip_ref: str | int | dict[str, Any],
+        pattern: dict[str, list[float]],
+        *,
+        track: str | int | dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        owner, clip = self.find_clip(clip_ref, track=track)
+        if owner["kind"] != "drums":
+            raise ValueError("set_drum_pattern() requires a drums clip")
+        if not isinstance(pattern, dict):
+            raise ValueError("pattern must be a dict mapping drum name to beat list")
+        length = float(clip["length"])
+        items: list[dict[str, Any]] = []
+        for drum_name, beats_list in pattern.items():
+            key = str(drum_name).strip().lower()
+            if key not in DRUM_NAMES:
+                raise ValueError(f"Unknown drum '{drum_name}'. Use: {', '.join(DRUM_NAMES)}")
+            pitch = DRUM_NAMES[key]
+            for beat in beats_list:
+                b = float(beat)
+                items.append({
+                    "pitch": pitch,
+                    "beat": b,
+                    "duration": min(0.25, max(0.01, length - b)),
+                    "velocity": 0.8,
+                })
+        built = self._build_notes(items, length)
+        if len(built) > MAX_NOTES_PER_CLIP:
+            raise ValueError(f"Clip notes exceed {MAX_NOTES_PER_CLIP}")
+        clip["notes"] = built
+        return clip
+
+    def import_midi(self, midi_path: Path | str, *, start_beat: float = 0.0) -> list[dict[str, Any]]:
+        """Parse a .mid file and append its piano/drums tracks non-destructively."""
+        src = Path(midi_path).resolve()
+        if not src.is_file():
+            raise FileNotFoundError(f"MIDI file not found: {src}")
+        parsed = parse_midi_bytes(src.read_bytes())
+        if len(self.tracks) + len(parsed["groups"]) > MAX_TRACKS:
+            raise ValueError(f"Importing requires {len(parsed['groups'])} tracks (max {MAX_TRACKS})")
+        if not self.tracks:
+            self.bpm = max(40.0, min(240.0, round(parsed["bpm"])))
+        import_id = str(uuid.uuid4())
+        color = _next_color(self.tracks)
+        tempo_map = parsed.get("tempoMap") or [{"beat": 0.0, "bpm": parsed["bpm"]}]
+        stem = src.stem[:100]
+        created: list[dict[str, Any]] = []
+        for group in parsed["groups"]:
+            kind = group["kind"]
+            converted = []
+            for n in group["notes"]:
+                beat = _midi_beat_to_seconds(n["beat"], tempo_map) * self.bpm / 60.0
+                end = _midi_beat_to_seconds(n["beat"] + n["duration"], tempo_map) * self.bpm / 60.0
+                converted.append({
+                    "id": str(uuid.uuid4()),
+                    "pitch": n["pitch"],
+                    "beat": beat,
+                    "duration": max(0.01, end - beat),
+                    "velocity": max(0.01, n["velocity"]),
+                })
+            t_idx = len(self.tracks) + 1
+            t = self.add_track(f"{stem} · {kind} {t_idx}", kind=kind, color=color, gain=0.75)
+            t["midiImport"] = {"id": import_id, "name": src.name[:200]}
+            end_b = max((n["beat"] + n["duration"] for n in converted), default=0.0)
+            if self.beats_to_sec(start_beat + end_b) > MAX_DURATION_SEC:
+                raise ValueError("Imported MIDI exceeds 10-minute project limit")
+            offset = 0.0
+            while offset < end_b:
+                chunk_notes = [
+                    {**n, "id": str(uuid.uuid4()), "beat": round(n["beat"] - offset, 6)}
+                    for n in converted
+                    if offset <= n["beat"] < offset + 64.0
+                ]
+                if chunk_notes:
+                    region_end = max((n["beat"] + n["duration"] for n in chunk_notes), default=0.25)
+                    rlen = max(0.25, math.ceil(region_end * 4.0) / 4.0)
+                    t["clips"].append({
+                        "id": str(uuid.uuid4()),
+                        "name": src.name[:120],
+                        "start": round(offset + start_beat, 6),
+                        "length": round(rlen, 6),
+                        "notes": chunk_notes,
+                    })
+                offset += 64.0
+            created.append(t)
+        return created
+
+    def export_midi(
+        self,
+        dst_path: Path | str,
+        *,
+        clip_ref: str | int | dict[str, Any] | None = None,
+        track: str | int | dict[str, Any] | None = None,
+    ) -> Path:
+        """Export one piano clip (Type 0) or all MIDI tracks (Type 1) to a .mid file."""
+        self.validate()
+        clip_id = None
+        if clip_ref is not None:
+            owner, clip = self.find_clip(clip_ref, track=track)
+            if owner["kind"] != "piano":
+                raise ValueError("Single-clip MIDI export requires a piano clip")
+            clip_id = clip["id"]
+        data = export_midi_bytes(self.doc, clip_id=clip_id)
+        dst = Path(dst_path)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(data)
+        return dst
 
     def add_clip(
         self,
@@ -708,6 +1311,8 @@ class WorkspaceProject:
         fade_out: float | None = None,
     ) -> dict[str, Any]:
         track = self.find_track(track_ref)
+        if track["kind"] != "audio":
+            raise ValueError("add_clip() requires an audio track; use add_midi_clip() for piano/drums tracks")
         if len(track["clips"]) >= MAX_CLIPS_PER_TRACK:
             raise ValueError(f"Track '{track['name']}' already has {MAX_CLIPS_PER_TRACK} clips")
         entry = self.add_asset(audio_path, display_name=name)
@@ -784,40 +1389,63 @@ class WorkspaceProject:
         max_end_sec = 0.0
         for t in tracks:
             check_id(t.get("id"))
-            if t.get("kind") != "audio":
-                raise ValueError(f"Workspace only supports audio tracks, got {t.get('kind')}")
+            kind = t.get("kind")
+            if kind not in TRACK_KINDS:
+                raise ValueError(f"Unsupported track kind: {kind}")
             if len(t.get("clips", [])) > MAX_CLIPS_PER_TRACK:
                 raise ValueError(f"Track '{t.get('name')}' exceeds {MAX_CLIPS_PER_TRACK} clips")
             for c in t["clips"]:
                 check_id(c.get("id"))
-                ts, te = float(c["trimStart"]), float(c["trimEnd"])
-                if ts < 0 or te - ts < 0.001 or te > MAX_DURATION_SEC:
-                    raise ValueError(f"Invalid trim on clip '{c.get('name')}'")
-                check_asset(c["assetId"], te)
-                end_sec = self.beats_to_sec(c["start"]) + (te - ts)
-                if end_sec > max_end_sec:
-                    max_end_sec = end_sec
-                if "takes" in c:
-                    tk = c["takes"]
-                    period = float(tk["period"])
-                    count = int(tk["count"])
-                    idx = int(tk["index"])
-                    if count < 2 or not (0 <= idx < count) or not (0.001 <= period <= MAX_DURATION_SEC):
-                        raise ValueError(f"Invalid takes metadata on clip '{c.get('name')}'")
-                    if "sources" in tk:
-                        sources = tk["sources"]
-                        if len(sources) != count:
-                            raise ValueError(f"takes.sources length mismatch on clip '{c.get('name')}'")
-                        active = sources[idx]
-                        if active["assetId"] != c["assetId"]:
-                            raise ValueError(f"Active take assetId mismatch on clip '{c.get('name')}'")
-                        if ts < active["trimStart"] - 0.001 or te > active["trimEnd"] + 0.001:
-                            raise ValueError(f"Clip trim outside active take bounds on '{c.get('name')}'")
-                        for s in sources:
-                            sts, ste = float(s["trimStart"]), float(s["trimEnd"])
-                            if sts < 0 or ste - sts < 0.00099 or ste - sts > period + 0.001:
-                                raise ValueError(f"Invalid take source bounds on '{c.get('name')}'")
-                            check_asset(s["assetId"], ste)
+                cstart = float(c["start"])
+                if cstart < 0 or cstart > 4096:
+                    raise ValueError(f"Invalid clip start on '{c.get('name')}'")
+                if kind == "audio":
+                    ts, te = float(c["trimStart"]), float(c["trimEnd"])
+                    if ts < 0 or te - ts < 0.001 or te > MAX_DURATION_SEC:
+                        raise ValueError(f"Invalid trim on clip '{c.get('name')}'")
+                    check_asset(c["assetId"], te)
+                    end_sec = self.beats_to_sec(cstart) + (te - ts)
+                    if end_sec > max_end_sec:
+                        max_end_sec = end_sec
+                    if "takes" in c:
+                        tk = c["takes"]
+                        period = float(tk["period"])
+                        count = int(tk["count"])
+                        idx = int(tk["index"])
+                        if count < 2 or not (0 <= idx < count) or not (0.001 <= period <= MAX_DURATION_SEC):
+                            raise ValueError(f"Invalid takes metadata on clip '{c.get('name')}'")
+                        if "sources" in tk:
+                            sources = tk["sources"]
+                            if len(sources) != count:
+                                raise ValueError(f"takes.sources length mismatch on clip '{c.get('name')}'")
+                            active = sources[idx]
+                            if active["assetId"] != c["assetId"]:
+                                raise ValueError(f"Active take assetId mismatch on clip '{c.get('name')}'")
+                            if ts < active["trimStart"] - 0.001 or te > active["trimEnd"] + 0.001:
+                                raise ValueError(f"Clip trim outside active take bounds on '{c.get('name')}'")
+                            for s in sources:
+                                sts, ste = float(s["trimStart"]), float(s["trimEnd"])
+                                if sts < 0 or ste - sts < 0.00099 or ste - sts > period + 0.001:
+                                    raise ValueError(f"Invalid take source bounds on '{c.get('name')}'")
+                                check_asset(s["assetId"], ste)
+                else:
+                    clen = float(c["length"])
+                    notes = c.get("notes")
+                    if not (0.25 <= clen <= 256.0) or not isinstance(notes, list) or len(notes) > MAX_NOTES_PER_CLIP:
+                        raise ValueError(f"Invalid note region '{c.get('name')}'")
+                    for n in notes:
+                        check_id(n.get("id"))
+                        pitch = n.get("pitch")
+                        beat = float(n["beat"])
+                        dur = float(n["duration"])
+                        vel = float(n["velocity"])
+                        if not isinstance(pitch, int) or isinstance(pitch, bool) or not (0 <= pitch <= 127):
+                            raise ValueError(f"Invalid note pitch on '{c.get('name')}'")
+                        if not (0.0 <= beat <= clen - 0.001) or not (0.01 <= dur <= clen - beat + 1e-5) or not (0.01 <= vel <= 1.0):
+                            raise ValueError(f"Invalid note timing or velocity on '{c.get('name')}'")
+                    end_sec = self.beats_to_sec(cstart + clen)
+                    if end_sec > max_end_sec:
+                        max_end_sec = end_sec
         if max_end_sec > MAX_DURATION_SEC + 1e-6:
             raise ValueError(f"Project duration {max_end_sec:.2f}s exceeds 10-minute limit")
 
@@ -858,8 +1486,11 @@ class WorkspaceProject:
             pan_s = f" pan={pan:+.2f}" if abs(pan) > 1e-4 else ""
             takes_n = sum(1 for c in t["clips"] if c.get("takes"))
             takes_s = f" ({takes_n} multi-take)" if takes_n else ""
+            kind = t.get("kind", "audio")
+            kind_s = f" [{kind}]" if kind != "audio" else ""
+            notes_s = f" notes={sum(len(c.get('notes', [])) for c in t['clips'])}" if kind != "audio" else ""
             lines.append(
-                f"  {i:02d}. {t['name']} | clips={len(t['clips'])}{takes_s} | gain={t['gain']:.2f}{pan_s}{flag_s}"
+                f"  {i:02d}. {t['name']}{kind_s} | clips={len(t['clips'])}{takes_s}{notes_s} | gain={t['gain']:.2f}{pan_s}{flag_s}"
             )
         return "\n".join(lines)
 
@@ -874,7 +1505,7 @@ def mix_project(
     include_muted: bool = False,
     sample_rate: int = 48000,
 ) -> dict[str, Any]:
-    """Offline-sum active tracks (respecting mute, solo, gain, pan, trims, fades) and report levels."""
+    """Offline-sum active tracks (audio + synthesized MIDI) and report levels."""
     if track_refs is not None:
         selected = [proj.find_track(r) for r in track_refs]
     else:
@@ -883,15 +1514,17 @@ def mix_project(
             t for t in proj.tracks
             if (include_muted or (not t.get("mute") and (not has_solo or t.get("solo"))))
             and float(t.get("gain", 0.0)) > 0.0
-            and t.get("clips")
+            and any(t.get("kind") == "audio" or c.get("notes") for c in t.get("clips", []))
         ]
 
     if not selected:
         raise ValueError("No audible tracks to mix")
 
     auto_end = max(
-        proj.beats_to_sec(c["start"]) + (float(c["trimEnd"]) - float(c["trimStart"]))
-        for t in selected for c in t["clips"]
+        proj.clip_timing(c)["end_sec"]
+        for t in selected
+        for c in t["clips"]
+        if t.get("kind") == "audio" or c.get("notes")
     )
     t_from = max(0.0, float(start_sec or 0.0))
     t_to = auto_end if end_sec is None else float(end_sec)
@@ -907,7 +1540,33 @@ def mix_project(
         t_gain = float(t["gain"])
         pan = float(t.get("pan") or 0.0)
         gl, gr = _pan_gains(pan)
+        kind = t.get("kind", "audio")
         for c in t["clips"]:
+            if kind != "audio":
+                if not c.get("notes"):
+                    continue
+                c_start = proj.beats_to_sec(c["start"])
+                c_len = proj.beats_to_sec(c["length"])
+                a = max(t_from, c_start)
+                b = min(t_to, c_start + c_len)
+                if b <= a:
+                    continue
+                src = _synth_midi_clip(c, kind, proj.bpm, sample_rate, a - c_start, b - c_start)
+                d0 = int(round((a - t_from) * sample_rate))
+                n_frames = min(len(src), total_frames - d0)
+                if d0 < 0 or n_frames <= 0:
+                    continue
+                clips_rendered += 1
+                for f in range(n_frames):
+                    m = src[f] * t_gain
+                    di = (d0 + f) * 2
+                    if pan <= 0:
+                        mix[di] += m + m * gl
+                        mix[di + 1] += m * gr
+                    else:
+                        mix[di] += m * gl
+                        mix[di + 1] += m + m * gr
+                continue
             c_start = proj.beats_to_sec(c["start"])
             c_len = float(c["trimEnd"]) - float(c["trimStart"])
             a = max(t_from, c_start)

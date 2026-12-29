@@ -78,8 +78,9 @@ See [docs/AGENT-API.md](docs/AGENT-API.md) for the browser `window.workspaceAgen
 ## Features
 
 ### Multitrack Arrangement & Editing
-- **Drop & place:** Drop WAV, MP3, M4A, FLAC, OGG, or AIFF files onto the timeline or an empty track.
-- **Direct manipulation:** Drag clips across tracks, drag clip edges for crop-style trimming, click the ruler to seek, and drag the ruler to mark a cycle range.
+- **Drop & place:** Drop WAV, MP3, M4A, FLAC, OGG, AIFF, or MIDI (`.mid`/`.midi`) files onto the timeline or an empty track.
+- **Direct manipulation:** Drag clips across tracks, drag edges to trim audio or resize MIDI regions, click the ruler to seek, and drag the ruler to mark a cycle range.
+- **MIDI Piano Roll & Drums:** Create **Piano** or **Drums** tracks from `♪+` or the empty workspace, adjust project tempo (`40–240` BPM), double-click a MIDI region (or click **Notes**) to draw/move/resize notes on the Piano Roll or program 16-step drum beats, audition live, join regions, and export either a selected piano region at song position (Type 0 `.mid`) or the whole arrangement (Type 1 `.mid`).
 - **Shortcuts:** `Space` play/pause · `C` toggle cycle · `R` record · `S` split clip · `Cmd/Ctrl+D` duplicate · `Backspace` delete · `Cmd/Ctrl+Z` / `Shift+Cmd/Ctrl+Z` undo/redo · `Cmd/Ctrl+S` save · `Cmd/Ctrl+O` project picker.
 - **Tracks:** Click a track header to select the recording destination (`Up`/`Down` to switch); drag track names vertically or press `Option/Alt + Up/Down` to reorder; double-click or press `F2` to rename; per-track Volume, Pan, Mute, Solo; cycle track heights with `↕` or drag the sidebar divider to resize.
 - **Clip audio:** Select one or more clips (drag empty space to box-select) and open **Audio** in the footer for gain (−60 to +24 dB) and linear fade-in/fade-out (up to 10 s). All edits are non-destructive.
@@ -117,6 +118,7 @@ See [docs/AGENT-API.md](docs/AGENT-API.md) for the browser `window.workspaceAgen
 | [workspace_server.py](workspace_server.py) | Zero-dependency local HTTP server (`127.0.0.1:8096`), project catalog, atomic saves, and script sync API |
 | [workspace.html](workspace.html) / [workspace.css](workspace.css) | Audio Workspace shell and styling |
 | [workspace.js](workspace.js) | Timeline, playback engine, recording/pre-roll, take comping, AI voice review, Notes & Lyrics, and Quick Mixes |
+| [workspace-midi.js](workspace-midi.js) | Piano Roll, 16-step Drum Grid, MIDI clip miniatures, and note audition |
 | [workspace-files.js](workspace-files.js) | Project persistence, File System Access API, disk-sync watcher, and 44.1 kHz WAV export |
 | [workspace-projects.js](workspace-projects.js) | Local project catalog modal and loopback save/load bridge |
 | [workspace-demo.js](workspace-demo.js) | Procedural Web Audio multitrack demo session for instant browser previews |

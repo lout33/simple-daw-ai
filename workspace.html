@@ -7,6 +7,7 @@
 <script defer src="studio-core.js"></script>
 <script defer src="studio-capture.js"></script>
 <script defer src="workspace.js"></script>
+<script defer src="workspace-midi.js"></script>
 <script defer src="workspace-files.js"></script>
 <script defer src="workspace-projects.js"></script>
 <script defer src="workspace-demo.js"></script>
@@ -21,8 +22,13 @@
     <button id="saveAs">Save As…</button>
     <hr>
     <button id="importAudio">Import audio…</button>
+    <button id="importMidi">Import MIDI…</button>
+    <button id="menuAddPiano">New Piano track</button>
+    <button id="menuAddDrums">New Drums track</button>
+    <hr>
     <button id="exportMix">Export WAV mix</button>
     <button id="exportRange">Export WAV range</button>
+    <button id="exportMidiAll">Export MIDI (.mid)</button>
   </div>
   <div class="history"><button id="undo" title="Undo (⌘Z)" disabled>↶</button><button id="redo" title="Redo (⇧⌘Z)" disabled>↷</button></div>
   <div class="transport">
@@ -31,31 +37,45 @@
     <button id="record" aria-pressed="false" aria-label="Record" title="Record on selected track (R)"><span></span></button>
     <button id="countIn" type="button" aria-pressed="false" aria-label="1234 pre-roll (4 s)" title="1234 pre-roll · Rolls back 4 s before recording">1234</button>
     <button id="cycle" title="Cycle (C) · Drag on the ruler to mark a range" aria-pressed="false" disabled><svg viewBox="0 0 24 24"><path d="M3 12V9q0-3 3-3h14l-3-3m3 3-3 3M21 12v3q0 3-3 3H4l3 3m-3-3 3-3"/></svg></button>
-    <output id="clock">00:00.000</output><small id="destination"></small>
+    <output id="clock">00:00.000</output>
+    <label class="bpm-box" title="Project tempo (40–240 BPM)"><input id="bpm" type="number" min="40" max="240" step="any" value="120" aria-label="Tempo BPM"><span>BPM</span></label>
+    <small id="destination"></small>
   </div>
   <div class="fileButtons">
   <button id="toggleNotes" aria-pressed="false" aria-controls="notesPane" title="Notes & Lyrics" aria-label="Notes & Lyrics"><svg viewBox="0 0 24 24"><path d="M5 4h14v16H5zM9 9h6M9 13h6M9 17h4"/></svg></button>
   <button id="settings" title="Audio settings" aria-label="Audio settings" aria-haspopup="dialog"><svg viewBox="0 0 24 24"><path d="M3 6h4m4 0h10M3 12h11m4 0h3M3 18h6m4 0h8"/><circle cx="9" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="11" cy="18" r="2"/></svg></button>
   <button id="save" title="Save project (⌘S)">Save</button>
   <button id="export" title="Export WAV mix">Export</button>
-  <button class="primary" id="add"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Import audio</button></div>
-  <input id="files" hidden type="file" multiple accept="audio/*,.wav,.mp3,.m4a,.flac,.aiff">
+  <button class="primary" id="add"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Import</button></div>
+  <input id="files" hidden type="file" multiple accept="audio/*,.wav,.mp3,.m4a,.flac,.aiff,.mid,.midi,audio/midi,audio/x-midi">
+  <input id="midiFiles" hidden type="file" multiple accept=".mid,.midi,audio/midi,audio/x-midi">
 </header>
 <div id="mixes" hidden role="toolbar" aria-label="Switch quick mixes"></div>
 <div id="stage">
 <div id="mainWrap">
 <main>
   <div id="sheet">
-    <div id="scale"><div class="side" id="count"><span id="total">Tracks</span><button id="newTrack" title="Create empty track">＋ Track</button></div><div id="ticks" title="Click to seek · Drag to loop"><div id="marks"></div><div id="range" hidden><i data-edge="start"></i><i data-edge="end"></i></div></div></div>
+    <div id="scale"><div class="side" id="count"><span id="total">Tracks</span><div class="count-actions"><button id="newTrack" title="Create empty audio track">＋ Track</button><button id="newMidi" type="button" popovertarget="midiMenu" title="Add Piano or Drums MIDI track" aria-label="Add MIDI track">♪+</button></div></div><div id="ticks" title="Click to seek · Drag to loop"><div id="marks"></div><div id="range" hidden><i data-edge="start"></i><i data-edge="end"></i></div></div></div>
     <div id="rows"></div>
     <div id="head" hidden></div>
   </div>
   <button id="empty">
     <svg id="wave" viewBox="0 0 280 90" aria-hidden="true"></svg>
-    <strong>Drop your audio files here</strong>
+    <strong>Drop audio or MIDI files here</strong>
     <span>or click to choose files</span>
   </button>
+  <div id="emptyActions">
+    <button id="emptyPiano" type="button">🎹 New Piano</button>
+    <button id="emptyDrums" type="button">🥁 New Drums</button>
+    <button id="emptyMidi" type="button">Import .mid</button>
+  </div>
 </main>
+<div popover id="midiMenu">
+  <button id="addPiano" type="button">🎹 Piano track</button>
+  <button id="addDrums" type="button">🥁 Drums track</button>
+  <hr>
+  <button id="importMidiQuick" type="button">Import MIDI (.mid)…</button>
+</div>
 <div id="sideResize" role="separator" aria-orientation="vertical" aria-label="Track panel width" aria-valuemin="110" aria-valuemax="480" aria-valuenow="194" title="Drag to resize · Double-click to reset"></div>
 <div id="countOverlay" hidden aria-live="polite"></div>
 </div>
@@ -78,9 +98,49 @@
   <div class="passTitle"><strong id="passTitle"></strong><span>Drag across a phrase to use it · Click to select the full take</span><button id="closePasses" aria-label="Close takes">×</button></div>
   <div id="passList"></div>
 </section>
+<section id="midiPane" hidden aria-label="MIDI editor">
+  <div id="midiResize" role="separator" aria-orientation="horizontal" aria-label="MIDI editor height" title="Drag to resize · Double-click to reset"></div>
+  <div class="midiHead">
+    <div class="midiGroup">
+      <strong id="midiTitle">🎹 Piano</strong>
+      <label class="midiField">Bars <input id="midiBars" type="number" min="0.25" max="64" step="0.25" aria-label="Region length in bars"></label>
+      <label class="midiField" id="midiGridWrap">Grid <select id="midiGrid" aria-label="Note grid"><option value="1">1/4</option><option value="0.5">1/8</option><option value="0.25" selected>1/16</option></select></label>
+      <div class="midiZoom" id="midiZoomWrap" role="group" aria-label="Piano roll zoom">
+        <button id="midiZoomOut" type="button" aria-label="Zoom out">−</button>
+        <button id="midiZoomIn" type="button" aria-label="Zoom in">＋</button>
+      </div>
+      <div class="midiPager" id="midiPager" hidden>
+        <button id="midiBarPrev" type="button" aria-label="Previous bar">←</button>
+        <span id="midiBarLabel">Bar 1 / 1</span>
+        <button id="midiBarNext" type="button" aria-label="Next bar">→</button>
+      </div>
+    </div>
+    <div class="midiGroup">
+      <button id="midiPreview" type="button" aria-pressed="false" title="Audition this MIDI region">▶ Preview</button>
+      <button id="midiExportBtn" type="button" title="Export selected piano region as .mid (song position)">Export .mid</button>
+      <button id="closeMidi" type="button" aria-label="Close MIDI editor">×</button>
+    </div>
+  </div>
+  <div id="pianoRollWrap" class="midiBody">
+    <div id="pianoScroll" class="pianoScroll"><canvas id="pianoCanvas" tabindex="0" aria-label="Piano roll editor"></canvas></div>
+    <div class="midiFoot" id="pianoNoteBar">
+      <span id="midiHint">Click grid to add · Drag note to move · Drag right edge to resize · Double-click or ⌫ to delete</span>
+      <div id="midiNoteControls" hidden>
+        <label>Pitch <select id="midiNotePitch" aria-label="Note pitch"></select></label>
+        <label>Beat <input id="midiNoteBeat" type="number" min="1" step="0.25" aria-label="Note beat"></label>
+        <label>Len <input id="midiNoteDur" type="number" min="0.05" step="0.25" aria-label="Note length"></label>
+        <label>Vel <input id="midiNoteVel" type="number" min="1" max="100" step="1" aria-label="Note velocity"></label>
+        <button id="midiNoteDelete" type="button">Delete note</button>
+      </div>
+    </div>
+  </div>
+  <div id="drumRollWrap" class="midiBody" hidden>
+    <div id="drumGrid"></div>
+  </div>
+</section>
 <footer>
   <span id="info">Unsaved · Temporary session</span>
-  <div id="actions" hidden><button id="comparePasses" hidden>Takes</button><button id="clipAudio" popovertarget="clipPanel">Audio ⌃</button><button id="cut">Split · S</button><button id="copy">Duplicate · ⌘D</button><button id="remove">Remove · ⌫</button></div>
+  <div id="actions" hidden><button id="editMidi" hidden aria-expanded="false">Notes</button><button id="exportMidi" hidden>Export .mid</button><button id="joinClips" hidden>Join</button><button id="comparePasses" hidden>Takes</button><button id="clipAudio" popovertarget="clipPanel">Audio ⌃</button><button id="cut">Split · S</button><button id="copy">Duplicate · ⌘D</button><button id="remove">Remove · ⌫</button></div>
   <div id="zoom"><button id="heightMode" title="Track height · Normal" aria-label="Cycle track height">↕</button><button id="minus" title="Zoom out">−</button><input type="range" id="level" aria-label="Zoom" min="-60" max="100" value="0"><button id="plus" title="Zoom in">+</button><button id="fit" title="Fit all"><svg viewBox="0 0 24 24"><path d="M3 5v14M21 5v14M6 12h12m-9-3-3 3 3 3m6-6 3 3-3 3"/></svg></button></div>
 </footer>
 <div id="clipPanel" popover>

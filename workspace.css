@@ -210,8 +210,8 @@ body.capturing #info{display:block;max-width:none}
 @media(max-width:1020px){footer:has(#actions:not([hidden])) #info{display:none}}
 
 /* Keep the arrangement visible while comparing performances. */
-body{grid-template-rows:72px auto minmax(0,1fr) auto 42px;--row:80px}
-footer{grid-row:5}
+body{grid-template-rows:72px auto minmax(0,1fr) auto auto 42px;--row:80px}
+footer{grid-row:6}
 body[data-height="compact"]{--row:54px}
 body[data-height="large"]{--row:140px}
 #rows .row .side{gap:2px;padding:0 12px}
@@ -454,3 +454,120 @@ body.side-tight #rows .title .remove-track{min-width:18px;width:18px;font-size:1
 .mix-btn[aria-pressed=true] .mix-key{opacity:.82}
 body.capturing #mixes{display:none}
 @media(max-width:760px){#mixes{padding:6px 10px;gap:6px 8px}}
+
+/* Simple MIDI capabilities: BPM control, track creation, clip pills, Piano Roll & Drum Grid. */
+.bpm-box{
+  display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 8px;
+  border-radius:7px;background:#111218;border:1px solid #303242;color:#b8b9cd;font-size:11px;font-weight:600;
+}
+.bpm-box input{
+  width:44px;border:0;outline:0;background:transparent;color:#efeff6;
+  font:600 13px ui-monospace,SFMono-Regular,Menlo,monospace;text-align:right;padding:0;
+}
+.bpm-box input::-webkit-inner-spin-button,.bpm-box input::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
+.bpm-box input[type=number]{-moz-appearance:textfield}
+.bpm-box:focus-within{border-color:var(--accent)}
+@media(max-width:940px){.bpm-box span{display:none}.bpm-box{padding:0 5px}.bpm-box input{width:38px}}
+
+.count-actions{display:flex;align-items:center;gap:3px;flex:none}
+#newMidi{
+  height:26px;min-width:26px;padding:0 6px;border-radius:6px;
+  font-size:12px;font-weight:700;color:var(--accent);background:#b7a3ff18;
+}
+#newMidi:hover:enabled{background:#b7a3ff30}
+#midiMenu{
+  margin:0;padding:6px;background:#22232d;border:1px solid #41414e;
+  box-shadow:0 16px 44px #0007;border-radius:10px;min-width:170px;
+}
+#midiMenu button{width:100%;justify-content:start;padding:0 12px;font-size:13px;gap:8px}
+#midiMenu hr{border:0;border-top:1px solid #41414e;margin:4px 0}
+
+#emptyActions{
+  position:absolute;top:calc(46% + min(120px,32.5%) + 14px);left:calc(50% + var(--side)/2);transform:translateX(-50%);
+  display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:center;
+}
+#emptyActions button{
+  height:32px;padding:0 12px;border-radius:8px;background:#20212b;border:1px solid #383a4a;
+  color:#e4e2f3;font-size:12.5px;font-weight:550;gap:6px;
+}
+#emptyActions button:hover:enabled{background:#2a2b39;border-color:var(--accent)}
+
+.track-kind{
+  flex:none;padding:1px 5px;border-radius:4px;font:700 9.5px ui-monospace,SFMono-Regular,Menlo,monospace;
+  letter-spacing:.3px;background:#ffffff12;color:#c9c8dc;border:1px solid #ffffff1a;
+}
+body.side-tight .track-kind{display:none}
+.midi-clip{cursor:grab}
+.midi-clip[data-kind="drums"] .clip-name{letter-spacing:.1px}
+
+#editMidi{color:#d1c4ff;font-weight:600}
+#editMidi[aria-expanded=true]{background:#44385f;color:#e6dcff}
+#exportMidi,#joinClips{color:#c9f2dc}
+
+#midiPane{
+  position:relative;grid-row:5;height:var(--midi-h,290px);min-height:180px;max-height:66vh;
+  display:flex;flex-direction:column;background:#15161e;border-top:1px solid #35374a;min-width:0;
+}
+#midiResize{
+  position:absolute;top:-3px;left:0;right:0;height:7px;cursor:ns-resize;z-index:5;touch-action:none;
+}
+#midiResize::after{content:"";position:absolute;left:0;right:0;top:2px;height:2px;background:transparent;transition:background .12s}
+#midiResize:hover::after,body.resizing-midi #midiResize::after{background:var(--accent)}
+body.resizing-midi,body.resizing-midi *{cursor:ns-resize!important}
+body.capturing #midiPane{pointer-events:none;opacity:.6}
+
+.midiHead{
+  height:38px;padding:0 14px;display:flex;align-items:center;justify-content:space-between;
+  gap:10px;border-bottom:1px solid var(--edge);background:#191a23;flex:none;
+}
+.midiGroup{display:flex;align-items:center;gap:8px;min-width:0}
+.midiHead strong{font-size:13px;color:#ede9ff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:220px}
+.midiField{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:#b7b9cc;white-space:nowrap}
+.midiField input,.midiField select{
+  height:26px;font:12px ui-monospace,SFMono-Regular,Menlo,monospace;color:#efeff6;
+  background:#111218;border:1px solid #3a3c4b;border-radius:6px;padding:0 6px;
+}
+.midiField input{width:54px}
+.midiHead button{height:26px;padding:0 9px;font-size:12px;background:#262835;border:1px solid #3a3c4b}
+.midiZoom,.midiPager{display:inline-flex;align-items:center;gap:4px}
+.midiZoom button,.midiPager button{min-width:26px;padding:0 6px}
+#midiBarLabel{font:12px ui-monospace,SFMono-Regular,Menlo,monospace;color:#c7c6db;padding:0 4px;white-space:nowrap}
+#midiPreview[aria-pressed=true]{background:#254434;border-color:#5bd197;color:#d6ffea}
+#midiExportBtn{color:#d1c4ff}
+#closeMidi{min-width:26px;padding:0;font-size:18px;background:transparent;border:0;color:#b8b6ca}
+
+.midiBody{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;background:#111217}
+.pianoScroll{flex:1;min-height:0;overflow:auto;position:relative}
+#pianoCanvas{display:block;cursor:crosshair;outline:none;touch-action:none}
+.midiFoot{
+  height:34px;flex:none;display:flex;align-items:center;justify-content:space-between;gap:12px;
+  padding:0 14px;border-top:1px solid var(--edge);background:#171820;font-size:12px;color:#9da0b5;overflow:auto hidden;
+}
+#midiHint{white-space:nowrap}
+#midiNoteControls{display:flex;align-items:center;gap:10px;flex:none}
+#midiNoteControls label{display:inline-flex;align-items:center;gap:5px;color:#c7c6db}
+#midiNoteControls select,#midiNoteControls input{
+  height:24px;font:12px ui-monospace,SFMono-Regular,Menlo,monospace;color:#efeff6;
+  background:#111218;border:1px solid #3a3c4b;border-radius:5px;padding:0 6px;
+}
+#midiNoteControls input{width:54px}
+#midiNoteDelete{height:24px;padding:0 9px;font-size:11.5px;background:#3b2029;border:1px solid #6f3548;color:#ffc4d0}
+#midiNoteDelete:hover:enabled{background:#522836}
+
+#drumRollWrap{overflow:auto;padding:12px 18px}
+#drumGrid{display:grid;gap:6px;min-width:560px;max-width:960px}
+.drum-head,.drum-row{display:grid;grid-template-columns:108px repeat(16,minmax(22px,1fr));gap:4px;align-items:center}
+.drum-head{font:600 11px ui-monospace,SFMono-Regular,Menlo,monospace;color:#8c8fa6;padding-bottom:2px}
+.drum-head span{text-align:center}
+.drum-head span:first-child{text-align:left;padding-left:6px}
+.drum-label{
+  height:32px;justify-content:start;padding:0 10px;font-size:12.5px;font-weight:600;
+  color:#e4e2f3;background:#1c1e28;border:1px solid #2f313e;border-radius:6px;
+}
+.drum-step{
+  height:32px;min-width:0;border-radius:5px;background:#1c1e28;border:1px solid #2b2d3b;
+}
+.drum-step.beat-start{border-left:2px solid #484a62}
+.drum-step[aria-pressed=true]{background:var(--c,var(--accent));border-color:#fff5;box-shadow:inset 0 0 0 1px #ffffff40}
+.drum-step:hover:enabled{border-color:#8b8ea8}
+@media(max-width:900px){.midiHead{padding:0 8px;gap:6px}#midiHint{display:none}}

@@ -15,11 +15,15 @@ function notify(message, persistent = false) {
   if (!persistent) noticeTimer = setTimeout(() => $("notice").hidden = true, 6000);
 }
 
-let loop = null, cycle = false, nextCycle = 0, timer;
+let loop = null, cycle = false, nextCycle = 0, timer, midiPending = [];
 let activeTrack = null, selected = null, selectedIds = [], span = 0, busy = false, gesture = null;
 const past = [], future = [];
 const seconds = beats => beats * 60 / project.bpm;
 const beats = time => time * project.bpm / 60;
+const isAudioTrack = t => t?.kind === "audio";
+const isMidiTrack = t => t?.kind === "piano" || t?.kind === "drums";
+const clipDurationSec = (c, t) => isAudioTrack(t) ? (c.trimEnd - c.trimStart) : seconds(c.length);
+const isMidiFile = f => /\.midi?$/i.test(f.name) || /^(audio\/(x-)?midi|application\/x-midi)$/i.test(f.type);
 const timeAt = e => Math.max(0,(main.scrollLeft + e.clientX - side()) / scale);
 function now() {
   if (!running) return position;
@@ -32,22 +36,56 @@ function paintTime() {
   $("clock").value = stamp(t) + "." + String(Math.floor(t*1000)%1000).padStart(3,"0");
   $("head").style.transform = "translateX(" + t*scale + "px)";
 }
+let followPlayhead = true, expectedScrollLeft = null, lastScrollLeft = 0;
+function autoScrollX(left) {
+  const maxScroll = Math.max(0, main.scrollWidth - main.clientWidth);
+  const clamped = C.clamp(Math.round(left), 0, maxScroll);
+  if (Math.abs(main.scrollLeft - clamped) < 1) return;
+  expectedScrollLeft = clamped;
+  main.scrollLeft = clamped;
+  lastScrollLeft = main.scrollLeft;
+}
+main.addEventListener("scroll", () => {
+  const cur = main.scrollLeft;
+  const movedX = Math.abs(cur - lastScrollLeft) > 0.5;
+  lastScrollLeft = cur;
+  if (expectedScrollLeft !== null && Math.abs(cur - expectedScrollLeft) <= 2) {
+    expectedScrollLeft = null;
+    return;
+  }
+  expectedScrollLeft = null;
+  if ((running || recording) && movedX) followPlayhead = false;
+}, { passive: true });
+main.addEventListener("wheel", e => {
+  if ((running || recording) && !e.ctrlKey && !e.metaKey &&
+      (Math.abs(e.deltaX) > 0 || (e.shiftKey && Math.abs(e.deltaY) > 0))) {
+    followPlayhead = false;
+  }
+}, { passive: true });
 function tick() {
   const x = now()*scale;
-  if (!cycle && now() >= duration) { stop(0); main.scrollLeft=0; return; }
+  if (!cycle && now() >= duration) {
+    const shouldReset = followPlayhead;
+    stop(0);
+    if (shouldReset) autoScrollX(0);
+    return;
+  }
   paintTime();
-  if (!gesture && (x < main.scrollLeft || x > main.scrollLeft + main.clientWidth - side()))
-    main.scrollLeft = x - 30;
+  if (followPlayhead && !gesture && (x < main.scrollLeft || x > main.scrollLeft + main.clientWidth - side()))
+    autoScrollX(x - 30);
   animation = requestAnimationFrame(tick);
 }
 function stop(at = now()) {
   clearInterval(timer);
+  midiPending = [];
   cancelAnimationFrame(animation);
-  for (const {source, gain} of voices) {
+  window.workspaceMidi?.stopPreview?.();
+  for (const {source, gain, pan} of voices) {
     source.onended=null;
-    source.stop();
+    try {source.stop();} catch {}
     source.disconnect();
     gain.disconnect();
+    pan?.disconnect();
   }
   voices = [];
   running = false;
@@ -126,26 +164,79 @@ function clipNode(engine,c,source,target,when,offset){
   tail.connect(node).connect(target);
   return node;
 }
+function scheduleMidiRange(from,to,when,exclude=null,only=null) {
+  for (const track of project.tracks) {
+    if (!isMidiTrack(track) || track.id===exclude || (only && track.id!==only)) continue;
+    for (const clip of track.clips) {
+      if (!clip.notes.length) continue;
+      const begin = seconds(clip.start), a = Math.max(begin,from);
+      const b = Math.min(to,begin + seconds(clip.length));
+      if (b<=a) continue;
+      const samples = C.synth(clip,track.kind,project.bpm,ctx.sampleRate,{start:a-begin,end:b-begin});
+      if (!samples.length) continue;
+      const buffer = ctx.createBuffer(1,samples.length,ctx.sampleRate);
+      buffer.copyToChannel(samples,0);
+      const source = ctx.createBufferSource(), gain = ctx.createGain();
+      source.buffer = buffer;
+      gain.gain.value = C.audible(project,track) ? track.gain * project.master : 0;
+      const pan = trackPan(ctx,track,listenBus());
+      source.connect(gain).connect(pan);
+      const at = Math.round((when+a-from)*ctx.sampleRate)/ctx.sampleRate;
+      source.onended = () => {
+        source.disconnect(); gain.disconnect(); pan.disconnect();
+        voices = voices.filter(v=>v.source!==source);
+      };
+      source.start(at);
+      voices.push({source,gain,track,pan,clip});
+    }
+  }
+}
+function pumpMidi() {
+  if (!ctx || !midiPending.length) return;
+  const horizon = ctx.currentTime + 3.0;
+  for (let i = midiPending.length - 1; i >= 0; i--) {
+    const job = midiPending[i];
+    while (job.cursor < job.to) {
+      const whenAtCursor = job.baseWhen + (job.cursor - job.from);
+      if (whenAtCursor >= horizon) break;
+      const nextEnd = Math.min(job.to, job.cursor + 2.5);
+      scheduleMidiRange(job.cursor, nextEnd, whenAtCursor, job.exclude, job.only);
+      job.cursor = nextEnd;
+    }
+    if (job.cursor >= job.to) midiPending.splice(i, 1);
+  }
+}
 // Schedule only the intersection of each clip with this pass through the ruler.
 function schedule(from,to,when,exclude=null,only=null) {
-  for (const track of project.tracks) for (const clip of track.clips) {
+  let hasMidi = false;
+  for (const track of project.tracks) {
     if(track.id===exclude || (only && track.id!==only))continue;
-    const begin = seconds(clip.start), a = Math.max(begin,from);
-    const b = Math.min(to,begin + clip.trimEnd-clip.trimStart);
-    if (b<=a) continue;
-    const source = ctx.createBufferSource(), gain = ctx.createGain();
-    source.buffer = assets.get(clip.assetId).buffer;
-    gain.gain.value = C.audible(project,track) ? track.gain * project.master : 0;
-    const pan=trackPan(ctx,track,listenBus());
-    gain.connect(pan);
-    const at=Math.round((when+a-from)*ctx.sampleRate)/ctx.sampleRate;
-    const region=clipNode(ctx,clip,source,gain,at,a-begin);
-    source.onended = () => {
-      source.disconnect(); gain.disconnect();
-      voices = voices.filter(v=>v.source!==source);
-    };
-    if(!playSlice(source,ctx.sampleRate,when+(a-from),when+(b-from),clip.trimStart+(a-begin))){gain.disconnect();continue;}
-    voices.push({source,gain,track,pan,clip,region,at,offset:a-begin});
+    if(!isAudioTrack(track)){
+      if(track.clips.some(c=>c.notes.length && seconds(c.start)<to && seconds(c.start+c.length)>from)) hasMidi=true;
+      continue;
+    }
+    for (const clip of track.clips) {
+      const begin = seconds(clip.start), a = Math.max(begin,from);
+      const b = Math.min(to,begin + clip.trimEnd-clip.trimStart);
+      if (b<=a) continue;
+      const source = ctx.createBufferSource(), gain = ctx.createGain();
+      source.buffer = assets.get(clip.assetId).buffer;
+      gain.gain.value = C.audible(project,track) ? track.gain * project.master : 0;
+      const pan=trackPan(ctx,track,listenBus());
+      gain.connect(pan);
+      const at=Math.round((when+a-from)*ctx.sampleRate)/ctx.sampleRate;
+      const region=clipNode(ctx,clip,source,gain,at,a-begin);
+      source.onended = () => {
+        source.disconnect(); gain.disconnect();
+        voices = voices.filter(v=>v.source!==source);
+      };
+      if(!playSlice(source,ctx.sampleRate,when+(a-from),when+(b-from),clip.trimStart+(a-begin))){gain.disconnect();continue;}
+      voices.push({source,gain,track,pan,clip,region,at,offset:a-begin});
+    }
+  }
+  if (hasMidi) {
+    midiPending.push({from,to,cursor:from,baseWhen:when,exclude,only});
+    pumpMidi();
   }
 }
 function queueLoops() {
@@ -160,14 +251,15 @@ function queueLoops() {
 }
 function start(fromCycleStart = false) {
   if (!duration || running) return;
+  window.workspaceMidi?.stopPreview?.();
   if (position >= duration) position = 0;
   if (cycle && (fromCycleStart || position<loop.start || position>=loop.end)) {
     position=loop.start;
     paintTime();
-    const x=position*scale;
-    if(x<main.scrollLeft || x>main.scrollLeft+main.clientWidth-side())
-      main.scrollLeft=Math.max(0,x-30);
   }
+  const viewW = Math.max(0, main.clientWidth - side());
+  const startX = position * scale;
+  followPlayhead = startX >= main.scrollLeft - 2 && startX <= main.scrollLeft + viewW + 2;
   ctx.resume().catch(() => { stop(); notify("Could not start audio output."); });
   const when = ctx.currentTime + .035;
   anchor = when-position;
@@ -175,7 +267,9 @@ function start(fromCycleStart = false) {
   if (cycle) {
     nextCycle = anchor + loop.end;
     queueLoops();
-    timer = setInterval(queueLoops,100);
+    timer = setInterval(() => { queueLoops(); pumpMidi(); }, 100);
+  } else if (midiPending.length) {
+    timer = setInterval(pumpMidi, 100);
   }
   running = true;
   $("play").classList.add("on");
@@ -212,7 +306,7 @@ function paintRange(range=loop) {
 }
 $("cycle").onclick=()=>setLoop(loop || {start:0,end:duration},!cycle);
 $("play").onclick = () => running ? stop() : start(true);
-$("home").onclick = () => { seek(cycle?loop.start:0); main.scrollLeft=position*scale; };
+$("home").onclick = () => { const target = cycle ? loop.start : 0; followPlayhead = true; autoScrollX(target * scale); seek(target); };
 document.onkeydown = e => {
   if ($("library")?.open || $("review").open) return;
   if (!recording && e.target?.matches?.("textarea,input:not([type=range]),[contenteditable]")) {
@@ -222,6 +316,14 @@ document.onkeydown = e => {
   if(e.target?.tagName==="SELECT" && e.key!==" " && e.key!=="Escape")return;
   if(e.key==="Escape" && !$("passes").hidden && !gesture){
     closePasses();
+    return;
+  }
+  if(e.key==="Escape" && !$("midiPane")?.hidden && !gesture){
+    if(window.workspaceMidi?.handleEscape?.()) return;
+  }
+  if((e.key==="Backspace" || e.key==="Delete") && e.target?.closest?.("#midiPane")){
+    e.preventDefault();
+    window.workspaceMidi?.deleteSelectedNote?.();
     return;
   }
   if (recording || (e.code==="KeyR" && !e.metaKey && !e.ctrlKey && !e.altKey)) {
@@ -311,8 +413,18 @@ function layout() {
     $("marks").append(label);
   }
   for(const t of project.tracks) for(const clip of t.clips) {
-    const el=$(clip.id), asset=assets.get(clip.assetId);
+    const el=$(clip.id);
     el.style.left=side()+seconds(clip.start)*scale+"px";
+    if(!isAudioTrack(t)){
+      const width=Math.max(6,seconds(clip.length)*scale);
+      el.style.width=width+"px";
+      const count=clip.notes.length;
+      el.querySelector(".clip-name").textContent=clip.name+(count?" · "+count+(count===1?" note":" notes"):" · empty");
+      el.title=clip.name+" · "+seconds(clip.start).toFixed(3)+" s · "+clip.length+" beats";
+      window.workspaceMidi?.drawMiniature?.(el.querySelector("canvas"),t,clip,width);
+      continue;
+    }
+    const asset=assets.get(clip.assetId);
     const width=Math.max(3,(clip.trimEnd-clip.trimStart)*scale);
     el.style.width=width+"px";
     const db=clip.gainDb;
@@ -331,7 +443,7 @@ function zoom(level, x = C.clamp(now()*scale-main.scrollLeft,0,main.clientWidth-
   const t = (main.scrollLeft+x)/scale;
   $("level").value = level;
   layout();
-  main.scrollLeft = t*scale-x;
+  autoScrollX(t*scale-x);
 }
 $("level").oninput = e => zoom(e.target.value);
 $("plus").onclick = () => zoom(+$("level").value+10);
@@ -430,6 +542,24 @@ function selectMany(ids,trackId=activeTrack) {
     for(const el of row.querySelectorAll(".clip")) el.classList.toggle("selected",group.has(el.id));
   }
   $("actions").hidden=!selected;
+  const selectedList=project.tracks.flatMap(t=>t.clips.filter(c=>group.has(c.id)).map(c=>({t,c})));
+  const allAudio=selectedList.length>0 && selectedList.every(x=>isAudioTrack(x.t));
+  const single=selectedList.length===1 ? selectedList[0] : null;
+  const singleMidi=Boolean(single && isMidiTrack(single.t));
+  const singlePiano=Boolean(single && single.t.kind==="piano");
+  const canJoinMidi=selectedList.length>=2 && selectedList.every(x=>isMidiTrack(x.t)) &&
+    C.joinPlan(project,selectedIds).some(p=>p.direct && p.kind!=="audio");
+  $("clipAudio").hidden=!allAudio;
+  if($("editMidi")){
+    $("editMidi").hidden=!singleMidi;
+    $("editMidi").setAttribute("aria-expanded",String(Boolean(singleMidi && !$("midiPane").hidden)));
+  }
+  if($("exportMidi")) $("exportMidi").hidden=!singlePiano;
+  if($("joinClips")) $("joinClips").hidden=!canJoinMidi;
+  if($("midiPane") && !$("midiPane").hidden){
+    if(singleMidi) window.workspaceMidi?.sync?.();
+    else window.workspaceMidi?.close?.();
+  }
   const current=group.size===1 && owner?.clips.find(c=>c.id===selected);
   $("comparePasses").hidden=!current?.takes;
   if(!$("passes").hidden){
@@ -455,6 +585,8 @@ function render() {
   const n=project.tracks.length;
   $("total").textContent=n===1?"1 track":n+" tracks";
   $("empty").hidden=!!n;
+  if($("emptyActions"))$("emptyActions").hidden=!!n;
+  if($("bpm"))$("bpm").value=String(+project.bpm.toFixed(2));
   $("play").disabled=$("home").disabled=$("head").hidden=!duration;
   $("cycle").disabled=duration<.05;
   $("undo").disabled=!past.length;
@@ -463,11 +595,15 @@ function render() {
   selectMany(selectedIds);
   levels();
   layout();
+  window.workspaceMidi?.sync?.();
 }
-function snapshot() {return {tracks:C.copy(project.tracks),selectedIds:[...selectedIds],activeTrack,loop,cycle};}
+function snapshot() {return {name:project.name,bpm:project.bpm,master:project.master,tracks:C.copy(project.tracks),selectedIds:[...selectedIds],activeTrack,loop,cycle};}
 function apply(state) {
   const resume=running;
   stop();
+  if(state.name!==undefined)project.name=state.name;
+  if(state.bpm!==undefined)project.bpm=state.bpm;
+  if(state.master!==undefined)project.master=state.master;
   project.tracks=state.tracks;
   ({selectedIds,activeTrack,loop,cycle}=state);
   render();
@@ -479,7 +615,7 @@ function change(operation) {
   const next=snapshot();
   try {
     operation(next);
-    C.validate({...project,tracks:next.tracks});
+    C.validate({...project,name:next.name,bpm:next.bpm,master:next.master,tracks:next.tracks});
   } catch(e) {notify(e.message);return;}
   rememberEdit();
   apply(next);
@@ -593,10 +729,32 @@ function rowFor(t,index) {
   row.className="row";
   row.id=t.id;
   row.dataset.index=index;
+  row.dataset.kind=t.kind;
   row.style.setProperty("--c",t.color);
   row.innerHTML='<div class="side"><div class="title"><button class="name" type="button" aria-pressed="false"></button><button class="remove-track" title="Remove track (⌘Z to undo)">×</button></div><div class="tools"><button title="Mute">M</button><button title="Solo">S</button><input type="range" aria-label="Volume" min="0" max="1" step=".01"></div></div>';
   const name=row.querySelector(".name");
   labelTrack(name,t);
+  if(!isAudioTrack(t)){
+    const kindTag=document.createElement("span");
+    kindTag.className="track-kind";
+    kindTag.textContent=t.kind==="drums"?"DRUMS":"MIDI";
+    row.querySelector(".remove-track").before(kindTag);
+    row.ondblclick=e=>{
+      if(busy || gesture || recording || e.target.closest(".side,.clip"))return;
+      const beat=Math.max(0,Math.round(beats(timeAt(e))*4)/4);
+      const maxStart=Math.max(0,Math.floor((beats(600)-.25)*4)/4);
+      const r=C.region(t.kind,Math.min(beat,maxStart));
+      if(seconds(r.start+r.length)>600)r.length=Math.max(.25,Math.floor((beats(600)-r.start)*4)/4);
+      change(next=>{
+        const target=next.tracks.find(x=>x.id===t.id);
+        target.clips.push(r);
+        target.clips.sort((a,b)=>a.start-b.start);
+        next.activeTrack=t.id;
+        next.selectedIds=[r.id];
+      });
+      window.workspaceMidi?.open?.();
+    };
+  }
   name.ondblclick=()=>{if(!busy && !gesture){select(null,t.id);renameTrack(t.id);}};
   name.onpointerdown=e=>{
     if(busy || gesture || e.button!==0 || project.tracks.length<2)return;
@@ -658,6 +816,21 @@ function rowFor(t,index) {
   for(const c of t.clips) {
     const el=document.createElement("div");
     el.className="clip"; el.id=c.id;
+    if(!isAudioTrack(t)){
+      el.classList.add("midi-clip");
+      el.dataset.kind=t.kind;
+      el.innerHTML='<div><span class="clip-name"></span></div><canvas></canvas><i data-edge="end"></i>';
+      el.querySelector(".clip-name").textContent=c.name;
+      el.title=c.name+" · "+seconds(c.start).toFixed(3)+" s";
+      el.ondblclick=e=>{
+        e.stopPropagation();
+        if(busy || gesture || recording)return;
+        select(c.id);
+        window.workspaceMidi?.open?.();
+      };
+      row.append(el);
+      continue;
+    }
     el.innerHTML='<div></div><canvas></canvas><i data-edge="start"></i><i data-edge="end"></i>';
     const header=el.querySelector("div");
     if(c.takes){
@@ -684,7 +857,8 @@ main.onpointerdown=e=>{
   else if(el) select(el.id);
   else if(!ruler) select(null,row?.id ?? null);
   if(!duration&&!ruler)return;
-  gesture={prior,top:main.scrollTop,x:e.clientX,y:e.clientY,id:e.pointerId,el,index,clip,ruler,edge:e.target.dataset.edge,
+  gesture={prior,top:main.scrollTop,x:e.clientX,y:e.clientY,id:e.pointerId,el,index,clip,
+    isMidi:Boolean(clip && !isAudioTrack(project.tracks[index])),ruler,edge:e.target.dataset.edge,
     moveRange:e.target.closest("#range") && !e.shiftKey, at:timeAt(e),scroll:main.scrollLeft};
   if(clip) {
     const group=new Set(selectedIds);
@@ -756,7 +930,30 @@ main.onpointermove=e=>{
     return;
   }
   if(!g.clip) return marquee(g,e);
-  const c=g.clip, begin=seconds(c.start), length=c.trimEnd-c.trimStart;
+  const c=g.clip, begin=seconds(c.start);
+  if(g.edge && g.isMidi) {
+    const minRaw=Math.max(.25,...c.notes.map(n=>n.beat+n.duration));
+    const minLen=Math.ceil(minRaw*4-1e-9)/4;
+    const maxLen=Math.min(256,Math.max(minLen,Math.floor((beats(600)-c.start)*4)/4));
+    const newLen=C.clamp(Math.round((c.length+beats(delta))*4)/4,minLen,maxLen);
+    g.newLength=newLen;
+    g.el.style.width=Math.max(6,seconds(newLen)*scale)+"px";
+    if(!g.trimBadge){
+      g.el.classList.add("trimming");
+      g.el.dataset.trimEdge="end";
+      const badge=document.createElement("div");
+      badge.className="trim-badge";
+      $("sheet").append(badge);
+      g.trimBadge=badge;
+    }
+    const rowEl=g.el.parentElement;
+    const edgeX=C.clamp(side()+seconds(c.start+newLen)*scale,main.scrollLeft+side()+54,main.scrollLeft+main.clientWidth-54);
+    g.trimBadge.style.left=edgeX+"px";
+    g.trimBadge.style.top=Math.max(main.scrollTop+36,rowEl.offsetTop+4)+"px";
+    g.trimBadge.textContent="↔ "+newLen+" beats ("+(+(newLen/4).toFixed(2))+" bars)";
+    return;
+  }
+  const length=c.trimEnd-c.trimStart;
   let x=delta,dy=0;
   if(g.edge) {
     const left=g.edge==="start";
@@ -884,6 +1081,10 @@ main.onpointerup=e=>{
       return;
     }
     const clip=next.tracks[g.index].clips.find(c=>c.id===g.clip.id);
+    if(g.isMidi){
+      if(Number.isFinite(g.newLength))clip.length=g.newLength;
+      return;
+    }
     if(g.edge==="start") {
       clip.start=Math.max(0,clip.start+beats(g.delta));
       clip.trimStart=Math.max(0,clip.trimStart+g.delta);
@@ -897,10 +1098,12 @@ async function load(files,target) {
   if(!files.length || busy || gesture) return;
   busy=true;
   $("add").disabled=true;
-  const failed=[],loaded=[];
+  const failed=[],loaded=[],midiParsed=[];
   try {
-    await ensureAudio();
-    for(const file of files) {
+    const audioFiles=files.filter(f=>!isMidiFile(f));
+    const midiFiles=files.filter(isMidiFile);
+    if(audioFiles.length) await ensureAudio();
+    for(const file of audioFiles) {
       notify("Opening "+file.name,true);
       try {
         const bytes=await file.arrayBuffer();
@@ -911,21 +1114,116 @@ async function load(files,target) {
         loaded.push({id,name,blob,buffer,peaks:peaks(buffer)});
       } catch(err){failed.push(file.name+" ("+err.message+")");}
     }
+    for(const file of midiFiles) {
+      notify("Opening "+file.name,true);
+      try {
+        if(file.size>2_000_000) throw Error("use a MIDI file under 2 MB");
+        const parsed=C.parseMidi(await file.arrayBuffer());
+        midiParsed.push({file,parsed});
+      } catch(err){failed.push(file.name+" ("+err.message+")");}
+    }
     busy=false;
-    notify(failed.join(", "));
-    if(loaded.length) change(next=>{
-      for(const asset of loaded) {
-        const t=next.tracks.find(t=>t.id===target && !t.clips.length) || newTrack(next.tracks.length);
-        if(!next.tracks.includes(t)) next.tracks.push(t);
-        t.name=asset.name.replace(/\.[^.]+$/,"")||asset.name;
-        const clip={id:C.uid(),assetId:asset.id,name:asset.name,start:0,trimStart:0,trimEnd:asset.buffer.duration};
-        t.clips.push(clip);
-        next.selectedIds=[clip.id];
-      }
-      C.validate({...project,tracks:next.tracks});
-      for(const a of loaded) assets.set(a.id,a);
-    });
+    const warnings=new Set();
+    if(loaded.length || midiParsed.length) {
+      const prevTrackCount=project.tracks.length;
+      change(next=>{
+        let draft={...project,bpm:next.bpm,tracks:next.tracks};
+        const audioClips=[], midiClips=[];
+        for(const asset of loaded) {
+          const t=draft.tracks.find(t=>t.id===target && t.kind==="audio" && !t.clips.length) || newTrack(draft.tracks.length);
+          if(!draft.tracks.includes(t)) draft.tracks.push(t);
+          t.name=asset.name.replace(/\.[^.]+$/,"")||asset.name;
+          const clip={id:C.uid(),assetId:asset.id,name:asset.name,start:0,trimStart:0,trimEnd:asset.buffer.duration};
+          t.clips.push(clip);
+          audioClips.push(clip.id);
+        }
+        for(const {file,parsed} of midiParsed) {
+          for(const w of parsed.warnings||[]) warnings.add(w);
+          const beforeLen=draft.tracks.length;
+          draft=C.appendMidi(draft,parsed,file.name,0);
+          for(let i=beforeLen;i<draft.tracks.length;i++) {
+            draft.tracks[i].color=colors[i%colors.length];
+            for(const c of draft.tracks[i].clips) midiClips.push(c.id);
+          }
+        }
+        C.validate(draft);
+        next.bpm=draft.bpm;
+        next.tracks=draft.tracks;
+        next.selectedIds=audioClips.length ? audioClips.slice(-1) : midiClips.slice(0,1);
+        for(const a of loaded) assets.set(a.id,a);
+      });
+      if(failed.length) notify(failed.join(", "));
+      else if(warnings.size) notify([...warnings].join(" "));
+      else if(midiParsed.length && !loaded.length) {
+        const addedTracks=project.tracks.length-prevTrackCount;
+        notify(`Imported ${midiParsed.length} MIDI file${midiParsed.length===1?"":"s"} (${addedTracks} track${addedTracks===1?"":"s"}) · Double-click a region to edit notes`);
+      } else notify("");
+    } else {
+      notify(failed.join(", "));
+    }
   } finally {busy=false;$("add").disabled=false;}
+}
+function addMidiTrack(kind){
+  if(busy || gesture || recording) return;
+  const startBeat=Math.max(0,Math.round(beats(now())*4)/4);
+  const safeStart=seconds(startBeat+4)>600 ? 0 : startBeat;
+  change(next=>{
+    const idx=next.tracks.length;
+    const t=C.track(kind,idx+1);
+    t.color=colors[idx%colors.length];
+    const r=C.region(kind,safeStart);
+    if(seconds(r.start+r.length)>600) r.length=Math.max(.25,Math.floor((beats(600)-r.start)*4)/4);
+    t.clips.push(r);
+    next.tracks.push(t);
+    next.activeTrack=t.id;
+    next.selectedIds=[r.id];
+  });
+  if(activeTrack) $(activeTrack)?.scrollIntoView({block:"nearest",inline:"nearest"});
+  window.workspaceMidi?.open?.();
+}
+if($("midiMenu")){
+  $("midiMenu").addEventListener("beforetoggle",e=>{
+    if(e.newState!=="open")return;
+    const r=$("newMidi").getBoundingClientRect();
+    $("midiMenu").style.inset=`${r.bottom+6}px auto auto ${Math.max(8,Math.min(innerWidth-190,r.left))}px`;
+  });
+  $("midiMenu").addEventListener("click",e=>{if(e.target.closest("button"))$("midiMenu").hidePopover();});
+}
+if($("addPiano"))$("addPiano").onclick=()=>addMidiTrack("piano");
+if($("addDrums"))$("addDrums").onclick=()=>addMidiTrack("drums");
+if($("menuAddPiano"))$("menuAddPiano").onclick=()=>addMidiTrack("piano");
+if($("menuAddDrums"))$("menuAddDrums").onclick=()=>addMidiTrack("drums");
+if($("emptyPiano"))$("emptyPiano").onclick=()=>addMidiTrack("piano");
+if($("emptyDrums"))$("emptyDrums").onclick=()=>addMidiTrack("drums");
+if($("importMidiQuick"))$("importMidiQuick").onclick=()=>$("midiFiles").click();
+if($("importMidi"))$("importMidi").onclick=()=>$("midiFiles").click();
+if($("emptyMidi"))$("emptyMidi").onclick=()=>$("midiFiles").click();
+if($("midiFiles"))$("midiFiles").onchange=e=>{load([...e.target.files]);e.target.value="";};
+if($("editMidi"))$("editMidi").onclick=()=>window.workspaceMidi?.toggle?.();
+if($("joinClips"))$("joinClips").onclick=()=>{
+  if(!selectedIds.length)return;
+  change(next=>{
+    const res=C.joinClips(project,selectedIds);
+    next.tracks=res.project.tracks;
+    next.selectedIds=res.joined.map(j=>j.clipId);
+  });
+};
+if($("bpm")){
+  const commitBpm=()=>{
+    const raw=Number($("bpm").value);
+    if(!Number.isFinite(raw) || raw<40 || raw>240){
+      $("bpm").value=String(+project.bpm.toFixed(2));
+      return notify("Tempo must be between 40 and 240 BPM.");
+    }
+    const nextBpm=Math.round(raw*100)/100;
+    if(nextBpm===project.bpm)return;
+    change(next=>{next.bpm=nextBpm;});
+  };
+  $("bpm").onchange=commitBpm;
+  $("bpm").onkeydown=e=>{
+    if(e.key==="Enter"){e.preventDefault();$("bpm").blur();}
+    else if(e.key==="Escape"){$("bpm").value=String(+project.bpm.toFixed(2));$("bpm").blur();}
+  };
 }
 $("add").onclick = $("empty").onclick = () => $("files").click();
 $("files").onchange = e => { load([...e.target.files]); e.target.value = ""; };
@@ -973,7 +1271,8 @@ function hasAudibleAudio(from,to){
   for(const track of project.tracks){
     if(!C.audible(project,track) || track.gain*project.master<=0)continue;
     for(const clip of track.clips){
-      const s=seconds(clip.start), e=s+(clip.trimEnd-clip.trimStart);
+      if(!isAudioTrack(track) && !clip.notes.length)continue;
+      const s=seconds(clip.start), e=s+clipDurationSec(clip,track);
       if(Math.min(to,e)>Math.max(from,s))return true;
     }
   }
@@ -997,7 +1296,7 @@ function scheduleCountClicks(preWhen,count){
 }
 function recordMode(active) {
   document.body.classList.toggle("capturing",active);
-  for(const el of document.querySelectorAll("header > :not(.transport),.transport button:not(#record),main,footer"))
+  for(const el of document.querySelectorAll("header > :not(.transport),.transport button:not(#record),.transport .bpm-box,main,footer,#midiPane"))
     el.inert=active;
   const button=$("record");
   button.setAttribute("aria-pressed",active);
@@ -1007,6 +1306,12 @@ function recordMode(active) {
 function recordHint(){
   if(recording)return;
   const t=project.tracks.find(track=>track.id===activeTrack);
+  if(t && !isAudioTrack(t)){
+    $("destination").textContent=(t.kind==="drums"?"🥁 ":"🎹 ")+t.name+" · "+(t.kind==="drums"?"Drums":"MIDI");
+    $("destination").title="Select an audio track to record microphone audio";
+    $("record").title="Select an audio track to record (R)";
+    return;
+  }
   const range=cycle?stamp(loop.start)+" – "+stamp(loop.end):"playhead";
   const pre=countIn?" · 1234":"";
   $("destination").textContent=t?"● "+t.name+" · "+range+pre:"Select a track";
@@ -1037,6 +1342,7 @@ function liveRow(take) {
     take.punchMark=mark;
   }
   let last=0;
+  followPlayhead=true;
   function frame(){
     if(recording!==take)return;
     const remaining=take.when-ctx.currentTime;
@@ -1056,7 +1362,7 @@ function liveRow(take) {
       $("info").textContent="Pre-roll "+beat+"/4 · Recording in "+remaining.toFixed(1)+" s · Esc to cancel";
       paintTime();
       const x=position*scale;
-      if(x<main.scrollLeft || x>main.scrollLeft+main.clientWidth-side()-8)main.scrollLeft=Math.max(0,x-60);
+      if(followPlayhead && (x<main.scrollLeft || x>main.scrollLeft+main.clientWidth-side()-8))autoScrollX(x-60);
       meter.value=Math.sqrt(take.mic.level());
       if(take.punchMark)take.punchMark.style.left=side()+take.at*scale+"px";
       take.frame=requestAnimationFrame(frame);
@@ -1086,7 +1392,7 @@ function liveRow(take) {
     if(position>(span||30)){span=Math.min(600,position+30);layout();}
     paintTime();
     const x=position*scale;
-    if(x<main.scrollLeft || x>main.scrollLeft+main.clientWidth-side()-8)main.scrollLeft=Math.max(0,x-60);
+    if(followPlayhead && (x<main.scrollLeft || x>main.scrollLeft+main.clientWidth-side()-8))autoScrollX(x-60);
     meter.value=Math.sqrt(take.mic.level());
     canvas.style.left=side()+take.at*scale+"px";
     canvas.style.width=Math.max(3,(position-take.at)*scale)+"px";
@@ -1253,6 +1559,7 @@ async function toggleRecord(cancel=false) {
   $("clipPanel")?.hidePopover();
   const target=project.tracks.find(t=>t.id===activeTrack);
   if(!target)return notify(project.tracks.length?"Select a track to record.":"Create a track with ＋ Track to record.");
+  if(target.kind!=="audio")return notify("Select an audio track to record microphone audio.");
   const at=cycle?loop.start:now(),end=cycle?loop.end:600;
   if(end-at<.04999)return notify("Choose a position before the 10-minute limit.");
   // Refuse before requesting the mic if a punch could exceed the core clip limit.
@@ -1271,6 +1578,7 @@ async function toggleRecord(cancel=false) {
   busy=true;
   stop(at);
   closePasses();
+  window.workspaceMidi?.close?.();
   recordMode(true);
   $("info").textContent="Waiting for microphone · Esc to cancel";
   notify("Use headphones so backing audio does not bleed into the microphone.",true);
@@ -1311,6 +1619,10 @@ async function toggleRecord(cancel=false) {
       schedule(audioPreStart,end,audioPreWhen,take.trackId);
       schedule(audioPreStart,at,audioPreWhen,null,take.trackId);
     }else schedule(at,end,when,take.trackId);
+    if(!cycle && midiPending.length){
+      clearInterval(timer);
+      timer=setInterval(pumpMidi,100);
+    }
     if(preRoll>0 && !hasAudibleAudio(audioPreStart,at))
       take.clicks=scheduleCountClicks(preWhen,PRE_ROLL_SECONDS);
     $("info").textContent=preRoll>0
@@ -1673,7 +1985,7 @@ if($("clipPanel")){
       else c[key]=+$(key).value/(key==="gainDb"?1:1000);
       if(key!=="gainDb")delete c[key+"Offset"];
     }
-    for(const v of voices)if(clips.includes(v.clip)){
+    for(const v of voices)if(v.region && clips.includes(v.clip)){
       const when=Math.max(ctx.currentTime,v.at);
       automateClip(v.region.gain,v.clip,when,v.offset+(when-v.at));
     }
@@ -1815,14 +2127,72 @@ window.workspaceAgent=Object.freeze({
     const track=project.tracks.find(t=>t.id===activeTrack);
     const clip=track?.clips.find(c=>c.id===selected);
     if(!clip || selectedIds.length!==1)return null;
-    return {revision,track:track.name,id:clip.id,name:clip.name,start:seconds(clip.start),
+    if(!isAudioTrack(track)){
+      return {revision,kind:track.kind,trackId:track.id,track:track.name,id:clip.id,name:clip.name,
+        startBeat:clip.start,start:seconds(clip.start),lengthBeats:clip.length,duration:seconds(clip.length),
+        bpm:project.bpm,notes:C.copy(clip.notes)};
+    }
+    return {revision,kind:"audio",trackId:track.id,track:track.name,id:clip.id,name:clip.name,start:seconds(clip.start),
       duration:clip.trimEnd-clip.trimStart,voiceEdit:C.copy(clip.voiceEdit||{})};
+  },
+  state(){
+    return {revision,name:project.name,bpm:project.bpm,master:project.master,duration,tracks:C.copy(project.tracks)};
+  },
+  apply(cmd){
+    if(busy||gesture||saving||recording||document.querySelector("dialog[open]"))
+      throw Error("Finish the current operation before applying edits.");
+    const result=C.applyCommand(project,cmd);
+    for(const [i,t] of result.tracks.entries())if(!t.color)t.color=colors[i%colors.length];
+    change(next=>{
+      next.name=result.name;
+      next.bpm=result.bpm;
+      next.master=result.master;
+      next.tracks=result.tracks;
+      if(result.loop && !project.loop || !result.loop && project.loop ||
+         (result.loop && project.loop && (Math.abs(seconds(result.loop.start)-project.loop.start)>1e-6 || Math.abs(seconds(result.loop.end)-project.loop.end)>1e-6))){
+        next.loop=result.loop?{start:seconds(result.loop.start),end:seconds(result.loop.end)}:null;
+        next.cycle=Boolean(next.loop);
+      }
+      const validIds=new Set(result.tracks.flatMap(t=>t.clips.map(c=>c.id)));
+      next.selectedIds=next.selectedIds.filter(id=>validIds.has(id));
+      if(!result.tracks.some(t=>t.id===next.activeTrack)) next.activeTrack=result.tracks.at(-1)?.id??null;
+    });
+    return {revision,bpm:project.bpm,tracks:project.tracks.length};
+  },
+  setNotes({id,revision:expected,notes,length}){
+    if(busy||gesture||saving||recording||document.querySelector("dialog[open]")||
+        !id||expected!==revision||!Array.isArray(notes))
+      throw Error("Select a valid MIDI region revision and pass a notes array.");
+    let foundTrack=null, foundClip=null;
+    for(const t of project.tracks)for(const c of t.clips)if(c.id===id){foundTrack=t;foundClip=c;}
+    if(!foundClip || !isMidiTrack(foundTrack)) throw Error("MIDI region not found.");
+    const nextLen=length!==undefined?Number(length):foundClip.length;
+    const normalized=notes.map(n=>({
+      id:typeof n.id==="string"&&n.id?n.id:C.uid(),
+      pitch:Number(n.pitch),
+      beat:Number(n.beat),
+      duration:n.duration!==undefined?Number(n.duration):0.5,
+      velocity:n.velocity!==undefined?Number(n.velocity):0.8,
+    }));
+    change(next=>{
+      const clip=next.tracks.find(t=>t.id===foundTrack.id).clips.find(c=>c.id===id);
+      clip.length=nextLen;
+      clip.notes=normalized;
+      next.activeTrack=foundTrack.id;
+      next.selectedIds=[id];
+    });
+    const updated=project.tracks.find(t=>t.id===foundTrack.id)?.clips.find(c=>c.id===id);
+    return {revision,id,count:updated?.notes.length??0};
+  },
+  exportMidi(clipId=selected){
+    return clipId===null ? C.exportMidiAll(project) : C.exportMidi(project,clipId);
   },
   async propose({id,revision:expected,lowCut=0,presenceDb=0,levelDb=0}){
     if(busy||gesture||saving||document.querySelector("dialog[open]")||
         !id||selected!==id||selectedIds.length!==1||expected!==revision)
       throw Error("Select a clip and verify its revision.");
     const track=project.tracks.find(t=>t.id===activeTrack);
+    if(!track || track.kind!=="audio") throw Error("Voice proposals only apply to audio clips.");
     const clip=track.clips.find(c=>c.id===id);
     const voiceEdit={lowCut,presenceDb,levelDb};
     const variant=c=>C.validate({...project,tracks:[{...track,mute:false,solo:false,clips:[{...c,start:0}]}]});
@@ -1948,8 +2318,9 @@ if($("notesPane")){
           if(!duration)return;
           const s=Math.min(a,duration), en=Math.min(b,duration);
           if(en>s+.05)setLoop({start:s,end:en},true);
+          followPlayhead=true;
+          autoScrollX(s*scale-48);
           seek(s);
-          main.scrollLeft=Math.max(0,s*scale-48);
         };
         return btn;
       }
@@ -1964,8 +2335,9 @@ if($("notesPane")){
           e.stopPropagation();
           if(!duration)return;
           const target=Math.min(t,duration);
+          followPlayhead=true;
+          autoScrollX(target*scale-64);
           seek(target);
-          main.scrollLeft=Math.max(0,target*scale-64);
         };
         return btn;
       }
@@ -2525,3 +2897,22 @@ if($("mixes")){
     apply:applyOption,
   };
 }
+window.workspaceMidiHost={
+  getProject:()=>project,
+  getSelection:()=>({selected,selectedIds,activeTrack}),
+  getAudioContext:()=>ctx,
+  ensureAudio,
+  getListenBus:()=>listenBus(),
+  isRunning:()=>running,
+  getPosition:()=>now(),
+  getRecording:()=>recording,
+  isBusy:()=>Boolean(busy||gesture),
+  seconds,
+  beats,
+  change,
+  notify,
+  layout,
+  stopPlayback:()=>stop(),
+  select:(id,trackId)=>select(id,trackId),
+  exportClip:id=>exportMidiClip(id),
+};

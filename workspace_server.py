@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 HERE = Path(__file__).resolve().parent
-STATIC = {"workspace.html", "workspace.css", "workspace.js", "workspace-files.js",
+STATIC = {"workspace.html", "workspace.css", "workspace.js", "workspace-midi.js", "workspace-files.js",
           "workspace-projects.js", "workspace-demo.js", "studio-core.js", "studio-capture.js", "capture-worklet.js"}
 AUDIO = {".wav", ".mp3", ".m4a", ".flac", ".ogg", ".aac", ".aiff", ".aif", ".opus", ".webm", ".audio", ".mp4"}
 SCRIPTS_MAX_FILES = 200
@@ -38,7 +38,7 @@ def manifest(directory):
         if doc.get("format") != "simple-daw-workspace" or doc.get("version") != 1:
             raise ValueError("Unknown project format")
         data = doc["project"]
-        if any(t["kind"] != "audio" for t in data["tracks"]):
+        if any(t.get("kind") not in ("audio", "piano", "drums") for t in data["tracks"]):
             raise ValueError("Unsupported project tracks")
         return path, data["name"], len(data["tracks"]), False
     path = child(directory, "timeline.json")
@@ -192,6 +192,9 @@ class Handler(BaseHTTPRequestHandler):
                     doc = json.loads(body)
                     if doc.get("format") != "simple-daw-workspace" or doc.get("version") != 1:
                         raise ValueError("Invalid format")
+                    tracks = doc["project"]["tracks"]
+                    if not isinstance(tracks, list) or any(t.get("kind") not in ("audio", "piano", "drums") for t in tracks):
+                        raise ValueError("Unsupported track kind")
                     digest = hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else "new"
                     if self.headers.get("X-Revision") != digest:
                         return self.reply("Project changed in another window. Use Save As.", 409)

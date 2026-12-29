@@ -121,6 +121,70 @@ class WorkspaceHelperTests(unittest.TestCase):
             self.assertGreater(stats["peak"], 0.1)
             self.assertAlmostEqual(wh.audio_duration(out_wav), 2.0, places=2)
 
+    def test_midi_tracks_notes_export_import_and_mixed_render(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="sdaw-midi-") as tmp:
+            root = Path(tmp)
+            proj_dir = root / "midi-song"
+            proj = wh.WorkspaceProject.create(proj_dir, "MIDI Song", bpm=120, master=0.8)
+
+            audio_wav = make_sine_wav(root / "vox.wav", 440.0, 2.0, amp=0.15)
+            ta = proj.add_track("Vocals")
+            proj.add_clip(ta, audio_wav, start_sec=0.0, name="Vox")
+
+            tp = proj.add_track("Keys", kind="piano", gain=0.7)
+            pc = proj.add_midi_clip(tp, start_beat=0.0, length_beats=8.0, name="Chords")
+            proj.add_notes(pc, [
+                {"pitch": "C4", "beat": 0.0, "duration": 2.0, "velocity": 0.8},
+                {"pitch": "E4", "beat": 0.0, "duration": 2.0, "velocity": 0.75},
+                {"pitch": 67, "beat": 2.0, "duration": 2.0, "velocity": 0.9},
+            ], track=tp)
+
+            td = proj.add_track("Kit", kind="drums", gain=0.8)
+            dc = proj.add_midi_clip(td, start_beat=0.0, length_beats=4.0, name="Groove")
+            proj.set_drum_pattern(dc, {"kick": [0.0, 2.0], "snare": [1.0, 3.0], "hat": [0.5, 1.5]}, track=td)
+
+            # Audio-only methods reject MIDI tracks clearly
+            with self.assertRaises(ValueError):
+                proj.add_clip(tp, audio_wav)
+            with self.assertRaises(ValueError):
+                proj.add_processed_take(pc, audio_wav, track=tp)
+
+            rev = proj.save()
+            self.assertTrue(rev)
+            validate_with_studio_core(proj_dir / "project.json")
+            self.assertIn("[piano]", proj.summary())
+            self.assertIn("[drums]", proj.summary())
+
+            # Export single piano clip (Type 0) & full MIDI project (Type 1)
+            single_mid = root / "chords.mid"
+            all_mid = root / "song.mid"
+            proj.export_midi(single_mid, clip_ref=pc, track=tp)
+            proj.export_midi(all_mid)
+            self.assertTrue(single_mid.read_bytes().startswith(b"MThd"))
+            self.assertTrue(all_mid.read_bytes().startswith(b"MThd"))
+
+            # Re-import full MIDI into fresh project and verify StudioCore compatibility
+            reimp_dir = root / "reimported"
+            reimp = wh.WorkspaceProject.create(reimp_dir, "Reimported", bpm=90)
+            created = reimp.import_midi(all_mid)
+            self.assertEqual(len(created), 2)
+            self.assertEqual(reimp.bpm, 120.0)
+            self.assertEqual(created[0]["kind"], "piano")
+            self.assertEqual(created[1]["kind"], "drums")
+            self.assertEqual(sum(len(c["notes"]) for c in created[0]["clips"]), 3)
+            self.assertEqual(sum(len(c["notes"]) for c in created[1]["clips"]), 6)
+            reimp.save()
+            validate_with_studio_core(reimp_dir / "project.json")
+
+            # Mixed audio + MIDI offline render
+            mixed_wav = root / "mixed.wav"
+            stats = wh.mix_project(proj, dst_wav=mixed_wav, sample_rate=44100)
+            self.assertEqual(stats["tracks_rendered"], 3)
+            self.assertEqual(stats["clips_rendered"], 3)
+            self.assertFalse(stats["clipped"])
+            self.assertGreater(stats["peak"], 0.1)
+            self.assertAlmostEqual(wh.audio_duration(mixed_wav), 4.0, places=2)
+
 
 class WorkspaceServerScriptsTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -257,6 +321,33 @@ class WorkspaceServerScriptsTests(unittest.TestCase):
         )
         self.assertEqual(code, 200)
         self.assertTrue((self.projects / "fresh-proj" / "scripts").is_dir())
+
+        # MIDI-only project round-trip via server catalog, GET, and PUT
+        midi_dir = self.projects / "midi-only"
+        mproj = wh.WorkspaceProject.create(midi_dir, "MIDI Only", bpm=105)
+        tp = mproj.add_track("Lead", kind="piano")
+        mc = mproj.add_midi_clip(tp, length_beats=4.0)
+        mproj.add_notes(mc, [{"pitch": 60, "beat": 0.0, "duration": 1.0, "velocity": 0.8}], track=tp)
+        mrev = mproj.save()
+
+        code, items = self._req("/api/projects")
+        self.assertEqual(code, 200)
+        mentry = next(i for i in items if i["id"] == "midi-only")
+        self.assertEqual(mentry["count"], 1)
+        code, fetched = self._req("/api/projects/midi-only/project.json")
+        self.assertEqual(code, 200)
+        self.assertEqual(fetched["project"]["tracks"][0]["kind"], "piano")
+
+        # Unknown track kind rejected with 400
+        bad_doc = json.loads((midi_dir / "project.json").read_bytes())
+        bad_doc["project"]["tracks"][0]["kind"] = "synth"
+        code, _ = self._req(
+            "/api/projects/midi-only/project.json",
+            method="PUT",
+            body=json.dumps(bad_doc).encode("utf-8"),
+            headers={"X-Revision": mrev},
+        )
+        self.assertEqual(code, 400)
 
 
 if __name__ == "__main__":
