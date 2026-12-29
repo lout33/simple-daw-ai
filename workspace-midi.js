@@ -22,7 +22,12 @@
 
   const pianoWrap = document.getElementById("pianoRollWrap");
   const pianoScroll = document.getElementById("pianoScroll");
+  const pianoRuler = document.getElementById("pianoRuler");
+  const pianoRulerCanvas = document.getElementById("pianoRulerCanvas");
+  const pianoPlayheadCap = document.getElementById("pianoPlayheadCap");
   const pianoCanvas = document.getElementById("pianoCanvas");
+  const pianoOverlay = document.getElementById("pianoOverlay");
+  const pianoPlayhead = document.getElementById("pianoPlayhead");
   const hintEl = document.getElementById("midiHint");
   const noteControls = document.getElementById("midiNoteControls");
   const notePitchSel = document.getElementById("midiNotePitch");
@@ -53,9 +58,26 @@
   let lastClick = { id: "", at: 0, x: 0, y: 0 };
   let previewNodes = [];
   let previewTimer = 0;
+  let previewClock = null;
   let playheadRaf = 0;
+  let drumHeadSteps = [];
+  let drumStepCols = [];
+  let drumPlayheadEl = null;
+  let lastDrumStep = -1;
+  let lastDrumPlaying = false;
+  let rulerDrag = null;
 
   const host = () => window.workspaceMidiHost;
+
+  function formatSongTime(sec) {
+    const s = Math.max(0, sec);
+    const mins = Math.floor(s / 60);
+    const rem = s - mins * 60;
+    const whole = Math.floor(rem);
+    const tenths = Math.round((rem - whole) * 10);
+    if (tenths === 10) return `${mins}:${String(whole + 1).padStart(2, "0")}`;
+    return tenths ? `${mins}:${String(whole).padStart(2, "0")}.${tenths}` : `${mins}:${String(whole).padStart(2, "0")}`;
+  }
 
   for (let p = 127; p >= 0; p--) {
     notePitchSel.add(new Option(C.noteName(p), String(p)));
@@ -99,6 +121,9 @@
   function stopPreview() {
     clearTimeout(previewTimer);
     previewTimer = 0;
+    previewClock = null;
+    cancelAnimationFrame(playheadRaf);
+    playheadRaf = 0;
     for (const { source, gain } of previewNodes) {
       source.onended = null;
       try { source.stop(); } catch {}
@@ -110,6 +135,7 @@
       previewBtn.setAttribute("aria-pressed", "false");
       previewBtn.textContent = "▶ Preview";
     }
+    paintPlayhead();
   }
 
   async function auditionNote(kind, pitch, durationBeats = 0.5, velocity = 0.8) {
@@ -170,10 +196,19 @@
       source.loop = true;
       gain.gain.value = C.audible(target.proj, target.track) ? target.track.gain * target.proj.master : target.track.gain;
       source.connect(gain).connect(h.getListenBus());
-      source.start();
+      const startTime = ctx.currentTime;
+      source.start(startTime);
       previewNodes.push({ source, gain });
+      previewClock = {
+        startTime,
+        loopSec: buf.duration,
+        lengthBeats: target.clip.length,
+        bpm: target.proj.bpm,
+        clipId: target.clip.id,
+      };
       previewBtn.setAttribute("aria-pressed", "true");
       previewBtn.textContent = "■ Stop";
+      syncPreviewLoop();
     } catch (err) {
       stopPreview();
       h.notify(err?.message || "Could not preview MIDI region.");
@@ -246,15 +281,111 @@
     noteVelInput.value = String(Math.max(1, Math.round(n.velocity * 100)));
   }
 
+  function drawPianoRuler(target, rangeOverride) {
+    if (!pianoRuler || !pianoRulerCanvas || pane.hidden || !target || target.track.kind !== "piano") return;
+    const { clip } = target;
+    const h = host();
+    const beatW = BEAT_W * pianoZoom;
+    const cssW = Math.ceil(KEY_W + Math.max(4, clip.length) * beatW);
+    const dpr = window.devicePixelRatio || 1;
+    pianoRuler.style.width = `${cssW}px`;
+    pianoRulerCanvas.style.width = `${cssW}px`;
+    pianoRulerCanvas.style.height = `${TOP_BAR_H}px`;
+    const bw = Math.ceil(cssW * dpr);
+    const bh = Math.ceil(TOP_BAR_H * dpr);
+    if (pianoRulerCanvas.width !== bw || pianoRulerCanvas.height !== bh) {
+      pianoRulerCanvas.width = bw;
+      pianoRulerCanvas.height = bh;
+    }
+
+    const g = pianoRulerCanvas.getContext("2d");
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, cssW, TOP_BAR_H);
+
+    // Ruler backdrop & left keyboard header cell
+    g.fillStyle = "#171820";
+    g.fillRect(0, 0, cssW, TOP_BAR_H);
+    g.strokeStyle = "#2f3244";
+    g.beginPath();
+    g.moveTo(KEY_W, 0);
+    g.lineTo(KEY_W, TOP_BAR_H);
+    g.stroke();
+    g.fillStyle = "#7f84a3";
+    g.font = "600 9.5px ui-monospace,SFMono-Regular,Menlo,monospace";
+    g.fillText("BAR", 8, 13);
+
+    // Active DAW loop highlight across this MIDI clip
+    const loopState = h?.getLoop?.();
+    const activeLoop = rangeOverride !== undefined ? rangeOverride : loopState?.loop;
+    const isCycle = Boolean(loopState?.cycle);
+    if (activeLoop && h) {
+      const a = C.clamp(h.beats(activeLoop.start) - clip.start, 0, clip.length);
+      const b = C.clamp(h.beats(activeLoop.end) - clip.start, 0, clip.length);
+      if (b > a) {
+        const lx = KEY_W + a * beatW;
+        const lw = (b - a) * beatW;
+        g.fillStyle = isCycle ? "rgba(183,163,255,0.22)" : "rgba(183,163,255,0.09)";
+        g.fillRect(lx, 0, lw, TOP_BAR_H);
+        g.fillStyle = isCycle ? "#b7a3ff" : "rgba(183,163,255,0.42)";
+        g.fillRect(lx, TOP_BAR_H - 2, lw, 2);
+      }
+    }
+
+    // Periodic bar, beat, and sub-beat ticks + song timestamps
+    const step = gridStep;
+    const totalBeats = Math.ceil(clip.length * 4) / 4;
+    for (let b = 0; b <= totalBeats + 1e-6; b += step) {
+      const bx = KEY_W + b * beatW;
+      const isBar = Math.abs(b % 4) < 1e-6;
+      const isBeat = Math.abs(b % 1) < 1e-6;
+      g.strokeStyle = isBar ? "#5e6382" : isBeat ? "#4d516b" : "#34374a";
+      g.beginPath();
+      g.moveTo(bx, isBar ? 0 : isBeat ? 12 : 15);
+      g.lineTo(bx, TOP_BAR_H);
+      g.stroke();
+
+      if (isBar && b < clip.length) {
+        const barLabel = `Bar ${Math.round(b / 4) + 1}`;
+        g.fillStyle = "#d3d5ea";
+        g.font = "600 10.5px ui-monospace,SFMono-Regular,Menlo,monospace";
+        g.fillText(barLabel, bx + 5, 13);
+        if (h) {
+          const barW = g.measureText(barLabel).width;
+          const timeText = formatSongTime(h.seconds(clip.start + b));
+          g.font = "9.5px ui-monospace,SFMono-Regular,Menlo,monospace";
+          const timeW = g.measureText(timeText).width;
+          const nextMajor = beatW >= 48 ? beatW : beatW * 4;
+          if (barW + timeW + 14 < nextMajor) {
+            g.fillStyle = "#7f84a3";
+            g.fillText(timeText, bx + 10 + barW, 13);
+          }
+        }
+      } else if (isBeat && beatW >= 48 && b < clip.length) {
+        g.fillStyle = "#7c809c";
+        g.font = "10px ui-monospace,SFMono-Regular,Menlo,monospace";
+        g.fillText(`${Math.floor(b / 4) + 1}.${(Math.round(b) % 4) + 1}`, bx + 4, 13);
+      }
+    }
+
+    g.strokeStyle = "#34374a";
+    g.beginPath();
+    g.moveTo(0, TOP_BAR_H - 0.5);
+    g.lineTo(cssW, TOP_BAR_H - 0.5);
+    g.stroke();
+  }
+
   function drawPianoRoll(target) {
     const { track, clip } = target;
-    const h = host();
     const beatW = BEAT_W * pianoZoom;
     const cssW = Math.ceil(KEY_W + Math.max(4, clip.length) * beatW);
     const cssH = TOP_BAR_H + 128 * ROW_H;
     const dpr = window.devicePixelRatio || 1;
     pianoCanvas.style.width = `${cssW}px`;
     pianoCanvas.style.height = `${cssH}px`;
+    if (pianoOverlay) {
+      pianoOverlay.style.width = `${cssW}px`;
+      pianoOverlay.style.height = `${cssH}px`;
+    }
     const bw = Math.ceil(cssW * dpr);
     const bh = Math.ceil(cssH * dpr);
     if (pianoCanvas.width !== bw || pianoCanvas.height !== bh) {
@@ -288,7 +419,7 @@
       }
     }
 
-    // Top bar strip & vertical grid lines
+    // Top bar backdrop behind sticky #pianoRuler & vertical grid lines across roll
     g.fillStyle = "#171820";
     g.fillRect(0, 0, cssW, TOP_BAR_H);
     g.strokeStyle = "#2f3244";
@@ -303,20 +434,11 @@
       const bx = KEY_W + b * beatW;
       const isBar = Math.abs(b % 4) < 1e-6;
       const isBeat = Math.abs(b % 1) < 1e-6;
-      g.strokeStyle = isBar ? "#565a76" : isBeat ? "#36394d" : "#232533";
+      g.strokeStyle = isBar ? "#5e6384" : isBeat ? "#3b3f57" : "#242636";
       g.beginPath();
-      g.moveTo(bx, isBar ? 0 : TOP_BAR_H);
+      g.moveTo(bx, TOP_BAR_H);
       g.lineTo(bx, cssH);
       g.stroke();
-      if (isBar && b < clip.length) {
-        g.fillStyle = "#b8bad0";
-        g.font = "600 10.5px ui-monospace,monospace";
-        g.fillText(`Bar ${Math.round(b / 4) + 1}`, bx + 5, 13);
-      } else if (isBeat && pianoZoom >= 1 && b < clip.length) {
-        g.fillStyle = "#6f738d";
-        g.font = "10px ui-monospace,monospace";
-        g.fillText(`${Math.floor(b / 4) + 1}.${(Math.round(b) % 4) + 1}`, bx + 4, 13);
-      }
     }
 
     // Notes
@@ -344,21 +466,6 @@
       }
     }
 
-    // Live transport playhead
-    if (h?.isRunning()) {
-      const relBeat = h.beats(h.getPosition()) - clip.start;
-      if (relBeat >= 0 && relBeat <= clip.length) {
-        const px = KEY_W + relBeat * beatW;
-        g.strokeStyle = "#ffffff";
-        g.lineWidth = 1.5;
-        g.beginPath();
-        g.moveTo(px, 0);
-        g.lineTo(px, cssH);
-        g.stroke();
-        g.lineWidth = 1;
-      }
-    }
-
     if (lastScrolledClipId !== clip.id) {
       lastScrolledClipId = clip.id;
       const medianPitch = clip.notes.length
@@ -368,6 +475,9 @@
       pianoScroll.scrollLeft = 0;
       pianoScroll.scrollTop = C.clamp(targetY, 0, Math.max(0, cssH - pianoScroll.clientHeight));
     }
+
+    drawPianoRuler(target);
+    paintPlayhead();
   }
 
   function toggleDrumStep(drumMidi, beat) {
@@ -413,9 +523,26 @@
     const hLabel = document.createElement("span");
     hLabel.textContent = `BAR ${barPage + 1}`;
     head.append(hLabel);
+    drumHeadSteps = [];
+    drumStepCols = Array.from({ length: 16 }, () => []);
+    lastDrumStep = -1;
+    lastDrumPlaying = false;
     for (let s = 0; s < 16; s++) {
       const cell = document.createElement("span");
       cell.textContent = s % 4 === 0 ? String(s / 4 + 1) : "·";
+      cell.dataset.step = String(s);
+      const stepBeat = barPage * 4 + s * 0.25;
+      const inClip = stepBeat <= clip.length + 1e-6;
+      cell.title = inClip ? `Seek to bar ${barPage + 1}, step ${s + 1}` : "Beyond region end";
+      if (inClip) {
+        cell.onclick = () => {
+          const h = host();
+          if (!h || h.isBusy() || h.getRecording()) return;
+          stopPreview();
+          h.seek(h.seconds(clip.start + Math.min(clip.length, stepBeat)));
+        };
+      }
+      drumHeadSteps.push(cell);
       head.append(cell);
     }
     drumGrid.append(head);
@@ -443,30 +570,143 @@
         btn.setAttribute("aria-label", `${drum.name}, bar ${barPage + 1}, step ${s + 1}`);
         btn.dataset.pitch = String(drum.midi);
         btn.dataset.beat = String(beat);
+        btn.dataset.step = String(s);
         btn.disabled = beat >= clip.length - 1e-6;
         btn.onclick = () => toggleDrumStep(drum.midi, beat);
+        drumStepCols[s].push(btn);
         row.append(btn);
       }
       drumGrid.append(row);
     }
+
+    drumPlayheadEl = document.createElement("div");
+    drumPlayheadEl.id = "drumPlayhead";
+    drumPlayheadEl.className = "drum-playhead";
+    drumPlayheadEl.hidden = true;
+    drumGrid.append(drumPlayheadEl);
+    paintPlayhead();
   }
 
-  function syncPlayheadLoop() {
-    cancelAnimationFrame(playheadRaf);
-    playheadRaf = 0;
-    const h = host();
-    if (pane.hidden || !h?.isRunning()) return;
+  function clearDrumHighlights() {
+    if (lastDrumStep >= 0) {
+      drumHeadSteps[lastDrumStep]?.classList.remove("is-playing", "is-cursor");
+      for (const btn of drumStepCols[lastDrumStep] || []) btn.classList.remove("is-playing");
+      lastDrumStep = -1;
+    }
+    lastDrumPlaying = false;
+  }
+
+  function paintPlayhead() {
+    if (pane.hidden) return;
     const target = selectedTarget();
-    if (!target || target.track.kind !== "piano") return;
-    const step = () => {
-      if (pane.hidden || !h.isRunning()) {
-        playheadRaf = 0;
-        const cur = selectedTarget();
-        if (cur && cur.track.kind === "piano" && !pane.hidden) drawPianoRoll(cur);
+    const h = host();
+    if (!target || !h) {
+      if (pianoPlayhead) pianoPlayhead.hidden = true;
+      if (pianoPlayheadCap) pianoPlayheadCap.hidden = true;
+      if (drumPlayheadEl) drumPlayheadEl.hidden = true;
+      clearDrumHighlights();
+      return;
+    }
+
+    const { track, clip } = target;
+    let isPreview = false;
+    let isActive = false;
+    let relBeat = 0;
+
+    if (previewClock && previewClock.clipId === clip.id && h.getAudioContext()) {
+      const elapsed = Math.max(0, h.getAudioContext().currentTime - previewClock.startTime) % previewClock.loopSec;
+      relBeat = (elapsed / previewClock.loopSec) * previewClock.lengthBeats;
+      isPreview = true;
+      isActive = true;
+    } else {
+      relBeat = h.beats(h.getPosition()) - clip.start;
+      isPreview = false;
+      isActive = Boolean(h.isRunning() || h.getRecording());
+    }
+
+    const visible = Number.isFinite(relBeat) && relBeat >= -1e-6 && relBeat <= clip.length + 1e-6;
+
+    if (track.kind === "piano") {
+      if (drumPlayheadEl) drumPlayheadEl.hidden = true;
+      clearDrumHighlights();
+      if (!visible || !pianoPlayhead || !pianoPlayheadCap) {
+        if (pianoPlayhead) pianoPlayhead.hidden = true;
+        if (pianoPlayheadCap) pianoPlayheadCap.hidden = true;
         return;
       }
-      const cur = selectedTarget();
-      if (cur && cur.track.kind === "piano") drawPianoRoll(cur);
+      const clampedBeat = C.clamp(relBeat, 0, clip.length);
+      const beatW = BEAT_W * pianoZoom;
+      const cssW = Math.ceil(KEY_W + Math.max(4, clip.length) * beatW);
+      const px = C.clamp(KEY_W + clampedBeat * beatW, KEY_W, cssW - 1);
+      const mode = isPreview ? "preview" : (isActive ? "playing" : "paused");
+      for (const el of [pianoPlayhead, pianoPlayheadCap]) {
+        el.hidden = false;
+        el.classList.toggle("preview", isPreview);
+        el.style.transform = `translateX(${px}px)`;
+      }
+      pianoPlayhead.dataset.beat = clampedBeat.toFixed(4);
+      pianoPlayhead.dataset.mode = mode;
+      return;
+    }
+
+    if (pianoPlayhead) pianoPlayhead.hidden = true;
+    if (pianoPlayheadCap) pianoPlayheadCap.hidden = true;
+
+    const barStart = barPage * 4;
+    const barEnd = Math.min(clip.length, barStart + 4);
+    const inBar = visible && relBeat >= barStart - 1e-6 && relBeat <= barEnd + 1e-6;
+    if (!inBar || !drumPlayheadEl) {
+      if (drumPlayheadEl) drumPlayheadEl.hidden = true;
+      clearDrumHighlights();
+      return;
+    }
+
+    const stepFloat = C.clamp((relBeat - barStart) * 4, 0, 16);
+    const sIdx = Math.min(15, Math.floor(stepFloat));
+    const frac = stepFloat >= 16 ? 1 : (stepFloat - sIdx);
+    const cell = drumHeadSteps[sIdx];
+    if (!cell || !cell.offsetWidth) {
+      drumPlayheadEl.hidden = true;
+      clearDrumHighlights();
+      return;
+    }
+    const px = cell.offsetLeft + frac * cell.offsetWidth;
+    const mode = isPreview ? "preview" : (isActive ? "playing" : "paused");
+    drumPlayheadEl.hidden = false;
+    drumPlayheadEl.classList.toggle("preview", isPreview);
+    drumPlayheadEl.style.transform = `translateX(${px}px)`;
+    drumPlayheadEl.dataset.beat = C.clamp(relBeat, 0, clip.length).toFixed(4);
+    drumPlayheadEl.dataset.step = String(sIdx);
+    drumPlayheadEl.dataset.mode = mode;
+
+    if (sIdx !== lastDrumStep || isActive !== lastDrumPlaying) {
+      if (lastDrumStep >= 0) {
+        drumHeadSteps[lastDrumStep]?.classList.remove("is-playing", "is-cursor");
+        for (const btn of drumStepCols[lastDrumStep] || []) btn.classList.remove("is-playing");
+      }
+      if (isActive) {
+        drumHeadSteps[sIdx]?.classList.add("is-playing");
+        for (const btn of drumStepCols[sIdx] || []) btn.classList.add("is-playing");
+      } else {
+        drumHeadSteps[sIdx]?.classList.add("is-cursor");
+      }
+      lastDrumStep = sIdx;
+      lastDrumPlaying = isActive;
+    }
+  }
+
+  function syncPreviewLoop() {
+    cancelAnimationFrame(playheadRaf);
+    playheadRaf = 0;
+    if (pane.hidden || !previewClock) return;
+    paintPlayhead();
+    const step = () => {
+      if (pane.hidden || !previewClock) {
+        playheadRaf = 0;
+        if (!pane.hidden) paintPlayhead();
+        return;
+      }
+      paintPlayhead();
       playheadRaf = requestAnimationFrame(step);
     };
     playheadRaf = requestAnimationFrame(step);
@@ -484,6 +724,10 @@
       stopPreview();
       selectedNoteId = "";
       barPage = 0;
+    } else if (previewClock && (previewClock.clipId !== target.clip.id ||
+        Math.abs(previewClock.lengthBeats - target.clip.length) > 1e-5 ||
+        previewClock.bpm !== target.proj.bpm)) {
+      stopPreview();
     }
     lastClipId = target.clip.id;
     const isDrums = target.track.kind === "drums";
@@ -501,8 +745,8 @@
     } else {
       syncNoteControls(target);
       drawPianoRoll(target);
-      syncPlayheadLoop();
     }
+    if (previewClock) syncPreviewLoop();
     const editBtn = document.getElementById("editMidi");
     if (editBtn) editBtn.setAttribute("aria-expanded", "true");
   }
@@ -521,6 +765,7 @@
     cancelAnimationFrame(playheadRaf);
     playheadRaf = 0;
     dragState = null;
+    rulerDrag = null;
     pane.hidden = true;
     const editBtn = document.getElementById("editMidi");
     if (editBtn) editBtn.setAttribute("aria-expanded", "false");
@@ -578,6 +823,46 @@
   function canvasCoords(e) {
     const rect = pianoCanvas.getBoundingClientRect();
     return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+  }
+
+  function seekFromRulerEvent(e, target) {
+    const h = host();
+    if (!h || !target || !pianoRuler) return;
+    const x = e.clientX - pianoRuler.getBoundingClientRect().left;
+    const beatW = BEAT_W * pianoZoom;
+    const beat = C.clamp((x - KEY_W) / beatW, 0, target.clip.length);
+    h.seek(h.seconds(target.clip.start + beat));
+  }
+
+  if (pianoRuler) {
+    pianoRuler.onpointerdown = e => {
+      const h = host();
+      const target = selectedTarget();
+      if (e.button !== 0 || !h || !target || target.track.kind !== "piano" || h.isBusy() || h.getRecording()) return;
+      const x = e.clientX - pianoRuler.getBoundingClientRect().left;
+      if (x < KEY_W) return;
+      e.preventDefault();
+      stopPreview();
+      const wasRunning = h.isRunning();
+      seekFromRulerEvent(e, target);
+      if (!wasRunning) {
+        rulerDrag = { pointerId: e.pointerId };
+        try { pianoRuler.setPointerCapture(e.pointerId); } catch {}
+      }
+    };
+    pianoRuler.onpointermove = e => {
+      if (!rulerDrag || e.pointerId !== rulerDrag.pointerId) return;
+      const target = selectedTarget();
+      if (!target || target.track.kind !== "piano") return;
+      seekFromRulerEvent(e, target);
+    };
+    const endRulerDrag = e => {
+      if (!rulerDrag || e.pointerId !== rulerDrag.pointerId) return;
+      try { pianoRuler.releasePointerCapture(e.pointerId); } catch {}
+      rulerDrag = null;
+    };
+    pianoRuler.onpointerup = endRulerDrag;
+    pianoRuler.onpointercancel = endRulerDrag;
   }
 
   pianoCanvas.onpointerdown = e => {
@@ -856,6 +1141,11 @@
     close,
     toggle,
     sync,
+    paintPlayhead,
+    paintRuler: range => {
+      const target = selectedTarget();
+      if (target && target.track.kind === "piano" && !pane.hidden) drawPianoRuler(target, range);
+    },
     stopPreview,
     handleEscape,
     deleteSelectedNote,

@@ -241,6 +241,98 @@
     });
     check(appRes.tracks === 3 && project.tracks[0].clips[0].notes.length === 2, "agent apply() adds MIDI note");
 
+    // 11b. Piano Roll sticky ruler, playhead tracking (paused / playing / preview / out-of-range), and Drum Grid playhead
+    const waitMs = ms => new Promise(r => setTimeout(r, ms));
+    select(project.tracks[0].clips[0].id);
+    window.workspaceMidi.open();
+    scroll.scrollTop = Math.max(0, TOP_BAR_H + (127 - 60) * ROW_H - 90);
+    await new Promise(r => requestAnimationFrame(r));
+    const rulerEl = $("pianoRuler");
+    const phEl = $("pianoPlayhead");
+    const phCapEl = $("pianoPlayheadCap");
+    check(Math.abs(rulerEl.getBoundingClientRect().top - scroll.getBoundingClientRect().top) <= 1, "piano ruler stays sticky when scrolled vertically");
+
+    const rRect = rulerEl.getBoundingClientRect();
+    const rCap = rulerEl.setPointerCapture, rRel = rulerEl.releasePointerCapture;
+    rulerEl.setPointerCapture = rulerEl.releasePointerCapture = () => {};
+    try {
+      ptr(rulerEl, "pointerdown", rRect.left + KEY_W + 2 * BEAT_W, rRect.top + 10);
+      ptr(rulerEl, "pointerup", rRect.left + KEY_W + 2 * BEAT_W, rRect.top + 10);
+    } finally {
+      rulerEl.setPointerCapture = rCap;
+      rulerEl.releasePointerCapture = rRel;
+    }
+    check(Math.abs(now() - seconds(2)) < 0.02, "clicking piano ruler seeks transport to beat 2");
+    check(!phEl.hidden && !phCapEl.hidden, "piano playhead & cap visible when paused inside clip");
+    check(Math.abs(Number(phEl.dataset.beat) - 2) < 0.02 && phEl.dataset.mode === "paused", "piano playhead shows paused beat 2");
+    const phX = parseFloat((phEl.style.transform.match(/translateX\(([^p]+)px\)/) || [])[1]);
+    check(Math.abs(phX - (KEY_W + 2 * BEAT_W)) < 0.5, "piano playhead transform aligns with beat 2");
+
+    // Expand piano clip temporarily so horizontal scrollLeft is exercised during playback
+    $("midiBars").value = "8";
+    $("midiBars").dispatchEvent(new Event("change", { bubbles: true }));
+    scroll.scrollLeft = 150;
+    const lockedScrollX = scroll.scrollLeft;
+    seek(seconds(1));
+    $("play").click();
+    const deadlinePlay = performance.now() + 1500;
+    while (performance.now() < deadlinePlay && Number(phEl.dataset.beat) <= 1.05) {
+      await waitMs(25);
+    }
+    check(phEl.dataset.mode === "playing" && Number(phEl.dataset.beat) > 1.05, "piano playhead advances during playback");
+    check(scroll.scrollLeft === lockedScrollX && lockedScrollX > 0, "playback does not override piano roll horizontal scroll");
+    $("play").click();
+    $("undo").click();
+    scroll.scrollLeft = 0;
+
+    // Piano preview mode playhead
+    seek(0);
+    $("midiPreview").click();
+    await new Promise(r => requestAnimationFrame(r));
+    check(phEl.classList.contains("preview") && phCapEl.classList.contains("preview") && phEl.dataset.mode === "preview", "piano preview activates preview playhead");
+    const bStart = Number(phEl.dataset.beat);
+    const deadlinePrev = performance.now() + 1500;
+    while (performance.now() < deadlinePrev && Number(phEl.dataset.beat) <= bStart + 0.05) {
+      await waitMs(25);
+    }
+    check(Number(phEl.dataset.beat) > bStart + 0.05, "piano preview playhead advances");
+    $("midiPreview").click();
+    check(!phEl.classList.contains("preview") && !phCapEl.classList.contains("preview") && phEl.dataset.mode === "paused", "stopping piano preview clears preview playhead");
+
+    // Playhead outside shifted clip hides indicator
+    change(next => { next.tracks[0].clips[0].start = 4; });
+    seek(0);
+    check(phEl.hidden && phCapEl.hidden, "piano playhead hides when transport is outside clip");
+    $("undo").click();
+
+    // Drum Grid step seek, playback step highlight, and preview playhead
+    select(project.tracks[1].clips[0].id);
+    await new Promise(r => requestAnimationFrame(r));
+    const step4Head = $("drumGrid").querySelector('.drum-head span[data-step="4"]');
+    step4Head.click();
+    const drumPh = $("drumPlayhead");
+    check(Math.abs(now() - seconds(1)) < 0.02, "clicking drum ruler step 4 seeks to beat 1");
+    check(drumPh && !drumPh.hidden && drumPh.dataset.step === "4" && step4Head.classList.contains("is-cursor"), "drum playhead shows paused cursor on step 4");
+
+    $("play").click();
+    const deadlineDrumPlay = performance.now() + 1500;
+    while (performance.now() < deadlineDrumPlay && Number(drumPh.dataset.step) <= 4) {
+      await waitMs(25);
+    }
+    check(!drumPh.hidden && drumPh.dataset.mode === "playing" && Number(drumPh.dataset.step) > 4, "drum playhead advances across steps during playback");
+    check($("drumGrid").querySelectorAll(".drum-step.is-playing").length === 4, "drum grid highlights active step column during playback");
+    $("play").click();
+
+    seek(0);
+    $("midiPreview").click();
+    const deadlineDrumPrev = performance.now() + 1500;
+    while (performance.now() < deadlineDrumPrev && Number(drumPh.dataset.step) < 1) {
+      await waitMs(25);
+    }
+    check(!drumPh.hidden && drumPh.classList.contains("preview") && drumPh.dataset.mode === "preview" && Number(drumPh.dataset.step) >= 1, "drum preview advances preview playhead");
+    $("midiPreview").click();
+    check(!drumPh.classList.contains("preview"), "stopping drum preview clears preview class");
+
     // 12. Server save & reopen round-trip if projectShelf available
     if (window.projectShelf) {
       const label = "MIDI Mix " + C.uid().slice(0, 6);

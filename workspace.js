@@ -35,6 +35,7 @@ function paintTime() {
   const t = now();
   $("clock").value = stamp(t) + "." + String(Math.floor(t*1000)%1000).padStart(3,"0");
   $("head").style.transform = "translateX(" + t*scale + "px)";
+  window.workspaceMidi?.paintPlayhead?.();
 }
 let followPlayhead = true, expectedScrollLeft = null, lastScrollLeft = 0;
 function autoScrollX(left) {
@@ -298,11 +299,12 @@ function paintRange(range=loop) {
   recordHint();
   const el=$("range");
   el.hidden=!range;
-  if (!range) return;
+  if (!range) { window.workspaceMidi?.paintRuler?.(range); return; }
   el.classList.toggle("off",!cycle && range===loop);
   el.style.left=range.start*scale+"px";
   el.style.width=(range.end-range.start)*scale+"px";
   el.title=range.start.toFixed(3)+" – "+range.end.toFixed(3)+" s · C to toggle";
+  window.workspaceMidi?.paintRuler?.(range);
 }
 $("cycle").onclick=()=>setLoop(loop || {start:0,end:duration},!cycle);
 $("play").onclick = () => running ? stop() : start(true);
@@ -2906,9 +2908,15 @@ window.workspaceMidiHost={
   isRunning:()=>running,
   getPosition:()=>now(),
   getRecording:()=>recording,
+  getLoop:()=>({loop,cycle}),
   isBusy:()=>Boolean(busy||gesture),
   seconds,
   beats,
+  seek:at=>{
+    const clamped=C.clamp(at,0,duration);
+    if(cycle && (clamped<loop.start || clamped>=loop.end)) setLoop(loop,false,clamped);
+    else seek(clamped);
+  },
   change,
   notify,
   layout,

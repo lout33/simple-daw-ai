@@ -122,7 +122,11 @@
     </div>
   </div>
   <div id="pianoRollWrap" class="midiBody">
-    <div id="pianoScroll" class="pianoScroll"><canvas id="pianoCanvas" tabindex="0" aria-label="Piano roll editor"></canvas></div>
+    <div id="pianoScroll" class="pianoScroll">
+      <div id="pianoRuler" class="pianoRuler" title="Click to seek"><canvas id="pianoRulerCanvas"></canvas><div id="pianoPlayheadCap" hidden></div></div>
+      <canvas id="pianoCanvas" tabindex="0" aria-label="Piano roll editor"></canvas>
+      <div id="pianoOverlay" aria-hidden="true"><div id="pianoPlayhead" hidden></div></div>
+    </div>
     <div class="midiFoot" id="pianoNoteBar">
       <span id="midiHint">Click grid to add · Drag note to move · Drag right edge to resize · Double-click or ⌫ to delete</span>
       <div id="midiNoteControls" hidden>
